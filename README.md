@@ -58,7 +58,7 @@ Add the dependency:
 
 ```yaml
 dependencies:
-  light_compressor_v2: ^1.12.0
+  light_compressor_v2: ^1.13.0
 ```
 
 ```bash
