@@ -119,7 +119,8 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   `unknown` failure by words in its message (`codec`, `format`, `track`,
   `permission`, `not found`, …) and *throws* instead of returning `OnFailure`. Keep
   new native failure text free of those words unless it should throw
-  (`describeFailure` and the stall messages are worded for that).
+  (`describeFailure`, the stall messages and Apple's AAC-settings message are
+  worded for that).
 - **Batch order + resilience.** Results return in the same order as the input
   `paths`, and one video failing must never abort the others (its slot becomes an
   `OnFailure`). Verified by the *batch resilience* group in
@@ -177,10 +178,29 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   DV 8.4 for an HLG output itself. It falls back to SDR when the encoder can't do
   Main10 (`canEncodeHDR`, VideoToolbox's profile list), with colour adjustments,
   and on Android; `OnSuccess.isHdr` reports the outcome.
+- **Matroska goes in through an .mp4 copy (Apple).** AVFoundation can't open
+  Matroska, so `MatroskaSource.playableURL` (`MatroskaRemuxer.swift`) copies a
+  Matroska file's H.264/HEVC video and AAC audio, without re-encoding, into an
+  .mp4 under the temp dir's `light_compressor_mkv/`, and every entry point
+  (`mediaInfo`, `thumbnail(s)`, `estimate`, `startVideo`) opens that instead. It
+  detects Matroska by the EBML magic, not the extension; reuses one copy per
+  file (a second caller waits for the first one's copy) until `clearCache` or a
+  day unused; and fails as `unsupported` for any other codec. Sizes are still
+  reported from the source path. Matroska keeps presentation times only, so the
+  decode times are rebuilt from the whole track (sorted times shifted by the
+  reorder delay); the copy starts at the first video frame, because an earlier
+  start leaves an empty edit that AVFoundation decodes as a black frame. Android's
+  `MediaExtractor` reads Matroska itself.
 - **Audio in the .mp4 is AAC.** With no `AudioConfig`, AAC source audio is copied
   through; Apple re-encodes any other format (e.g. `.mov` PCM) instead of
   copying it into the .mp4. Android's `MediaExtractor` cannot read QuickTime
   `lpcm` at all (`application/octet-stream`), so that track is dropped there.
+  When Apple re-encodes audio with more than two channels it downmixes to
+  stereo: its AAC encoder takes six channels only in the AAC channel order and
+  only at some bitrates (at 128 kbps it passes `canApply`, then fails on the
+  first sample). Android's AAC encoder keeps all six, and passthrough keeps
+  every channel everywhere. AAC settings that fail
+  `canApply` end the pass with a failure — `AVAssetWriterInput` would throw.
 
 ---
 
@@ -425,11 +445,17 @@ to CocoaPods. Sources sit under `…/Sources/light_compressor_v2/`:
   `maxConcurrent` (`?? count`, so unset = start-all) in flight, each finishing
   video freeing its slot via a single `onDone` funnel; the method still returns
   the `Compression` handle immediately.
+- **`MatroskaRemuxer.swift`** — Matroska input: an EBML reader (SimpleBlock /
+  BlockGroup, Xiph / EBML / fixed lacing, unknown-size Segment and Clusters,
+  header stripping, the Colour element incl. HDR10 metadata), the index of the
+  chosen tracks, and the passthrough `AVAssetWriter` that writes the .mp4 copy;
+  `MatroskaSource` is the cached front door. See the Matroska invariant above.
 - **`extensions/Encodable.swift`** — the `toJson` used to encode the
   single-compress reply.
 
-> **Sync rule (important).** The **engine** (`LightCompressor.swift`) and
-> `extensions/Encodable.swift` are **byte-identical** between `ios/` and `macos/`
+> **Sync rule (important).** The **engine** (`LightCompressor.swift`,
+> `MatroskaRemuxer.swift`) and `extensions/Encodable.swift` are
+> **byte-identical** between `ios/` and `macos/`
 > — edit the iOS copy, then copy it verbatim to macOS. The **plugin files are
 > NOT identical** and must be edited per-platform: macOS imports `FlutterMacOS`
 > (vs `Flutter`), is named `LightCompressorPlugin` (vs `SwiftLightCompressorPlugin`),
@@ -479,7 +505,11 @@ The demo app is also the only place the native pipeline runs end-to-end.
     output-control options (target size, frame-rate downsample, AAC audio re-encode
     — plus a PCM-audio `.mov` source, checked by the audio track's size —
     two-pass). The corrective second pass only runs when pass 1 overshoots, so a
-    highly compressible clip stays single-pass (`passesUsed == 1`).
+    highly compressible clip stays single-pass (`passesUsed == 1`). The audio
+    test also covers 5.1 sources (stereo when re-encoded on Apple, six channels
+    on Android and when copied — read from the `esds` box by
+    `readMp4AacChannels`) and an AAC
+    sample rate the encoder rejects.
   - [`integration_test/edit_test.dart`](example/integration_test/edit_test.dart)
     — the native editing: trim yields an output of ~the requested length (and
     shorter than the source), a 90° rotate swaps the displayed dims vs an
@@ -494,6 +524,11 @@ The demo app is also the only place the native pipeline runs end-to-end.
     `HdrMode.keep` (Main10 with the source's HLG/PQ tags, read from `colr` /
     `hvcC` / `dvvC` via `readMp4VideoFacts`; SDR on Android, with colour
     adjustments, and for SDR sources), and a thumbnail.
+  - [`integration_test/mkv_test.dart`](example/integration_test/mkv_test.dart)
+    — Matroska input: media info, thumbnails (also two calls at once on the same
+    file), the estimate, compression of H.264 and HDR HEVC clips (incl. keeping
+    HLG and PQ with HDR10 metadata, and a clip without audio), a batch mixing
+    .mkv and .mp4, and an unsupported codec.
   - [`integration_test/output_format_test.dart`](example/integration_test/output_format_test.dart)
     — the output's shape: a 1080p source kept at its resolution stays 1920×1080,
     a scaled preset keeps the aspect ratio, and the declared codec level (read from
@@ -515,9 +550,14 @@ The demo app is also the only place the native pipeline runs end-to-end.
     ~5 KB is treated as the placeholder). The clip is excluded from the published
     package — see `.pubignore`. `sample.mp4` is video-only; the other fixtures
     carry what it lacks — `sample_audio.mp4` (AAC), `sample_pcm.mov` (PCM audio),
-    `sample_hdr.mp4` (HLG + Dolby Vision 8.4) and `sample_hdr_pq.mp4` (PQ /
-    HDR10). The last three are generated natively on macOS by the AVFoundation
-    scripts in `integration_test/tools/` (no ffmpeg).
+    `sample_hdr.mp4` (HLG + Dolby Vision 8.4), `sample_hdr_pq.mp4` (PQ /
+    HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC) and
+    the Matroska clips `sample_h264.mkv`, `sample_hevc_hdr.mkv`,
+    `sample_hevc_pq.mkv` and `sample_unsupported.mkv` (each with different
+    Matroska features; `tools/make_mkv.swift` lists the commands). All but
+    `sample_surround.mov` (made with AVFoundation) are generated natively on
+    macOS by the AVFoundation scripts in `integration_test/tools/` (no ffmpeg or
+    mkvmerge).
 
 ---
 
@@ -557,7 +597,7 @@ build step.
 ## Conventions & release notes
 
 - **Native codecs only** — never ffmpeg/ffprobe, anywhere, ever (see top).
-- **Apple sync rule** — engine + `Encodable.swift` are copy-identical iOS↔macOS;
+- **Apple sync rule** — engine, `MatroskaRemuxer.swift` + `Encodable.swift` are copy-identical iOS↔macOS;
   plugin files are per-platform (see the Apple section). Enforced by
   [`test/apple_engine_sync_test.dart`](test/apple_engine_sync_test.dart) (runs
   under `flutter test`, so CI fails on drift) — after editing the iOS engine,

@@ -31,6 +31,41 @@ const String kNoPcmClipSkipReason =
     'Add the PCM-audio clip at example/$kPcmAudioSampleAssetKey to run this '
     'test.';
 
+/// Pubspec-relative key of a short .mov whose audio is 5.1: six channels of
+/// synthetic PCM (MPEG 5.1 A order), made with AVFoundation.
+const String kSurroundPcmSampleAssetKey =
+    'integration_test/assets/sample_surround.mov';
+
+/// Pubspec-relative key of the same clip with its audio as six-channel AAC
+/// (MPEG 5.1 D order), the way 5.1 usually arrives in an .mp4. Regenerate from
+/// sample_surround.mov with `tools/make_surround_aac.swift`.
+const String kSurroundAacSampleAssetKey =
+    'integration_test/assets/sample_surround.mp4';
+
+/// Reason shown when a 5.1 clip is missing and a test skips.
+const String kNoSurroundClipSkipReason =
+    'Add the 5.1 clips at example/$kSurroundPcmSampleAssetKey and '
+    'example/$kSurroundAacSampleAssetKey to run this test.';
+
+/// Pubspec-relative keys of the Matroska clips, made from the MP4 samples by
+/// `tools/make_mkv.swift` (see its header for the exact commands):
+/// H.264 with B-frames and Xiph-laced AAC in SimpleBlocks; HLG HEVC with
+/// B-frames, BlockGroups, EBML-laced AAC, unknown-size Segment and Clusters and
+/// a Colour element; PQ HEVC with HDR10 metadata and no audio; and a RealVideo
+/// track, which nothing decodes.
+const String kMkvH264SampleAssetKey = 'integration_test/assets/sample_h264.mkv';
+const String kMkvHevcHdrSampleAssetKey =
+    'integration_test/assets/sample_hevc_hdr.mkv';
+const String kMkvHevcPqSampleAssetKey =
+    'integration_test/assets/sample_hevc_pq.mkv';
+const String kMkvUnsupportedSampleAssetKey =
+    'integration_test/assets/sample_unsupported.mkv';
+
+/// Reason shown when a Matroska clip is missing and a test skips.
+const String kNoMkvClipSkipReason =
+    'Add the .mkv clips under example/integration_test/assets/ to run this '
+    'test.';
+
 /// Pubspec-relative key of a short iPhone-style HDR clip: 10-bit HEVC, HLG /
 /// BT.2020, with a Dolby Vision 8.4 configuration. Regenerate from an iPhone
 /// HDR recording with `tools/make_hdr_hlg.swift`.
@@ -65,9 +100,17 @@ Future<String?> prepareAudioSampleSource() =>
 Future<String?> preparePcmAudioSource() =>
     _prepareAsset(kPcmAudioSampleAssetKey, 'source_pcm.mov');
 
-/// Short clip with six channels of synthetic PCM audio.
-Future<String?> prepareSurroundAudioSource() => _prepareAsset(
-    'integration_test/assets/sample_surround.mov', 'source_surround.mov');
+/// Same as [prepareSampleSource] for the clip with 5.1 PCM audio.
+Future<String?> prepareSurroundPcmSource() =>
+    _prepareAsset(kSurroundPcmSampleAssetKey, 'source_surround.mov');
+
+/// Same as [prepareSampleSource] for the clip with 5.1 AAC audio.
+Future<String?> prepareSurroundAacSource() =>
+    _prepareAsset(kSurroundAacSampleAssetKey, 'source_surround.mp4');
+
+/// Same as [prepareSampleSource] for a Matroska clip.
+Future<String?> prepareMkvSource(String assetKey) =>
+    _prepareAsset(assetKey, 'source_${assetKey.split('/').last}');
 
 /// Same as [prepareSampleSource] for the HDR clip.
 Future<String?> prepareHdrSampleSource() =>
@@ -127,6 +170,40 @@ Uint8List? mp4BoxBody(Uint8List bytes, String tag) {
     }
   }
   return null;
+}
+
+/// The AAC channel configuration of an MP4 file's audio (2 = stereo, 6 = 5.1),
+/// read from the AudioSpecificConfig in its `esds` box, or null when the file
+/// has no AAC audio. The `mp4a` entry's own channel count is no help: Apple
+/// writes 2 there even for 5.1.
+int? readMp4AacChannels(String path) {
+  final Uint8List? esds = mp4BoxBody(File(path).readAsBytesSync(), 'esds');
+  if (esds == null) return null;
+  // FullBox header, then descriptors: ES (0x03) > DecoderConfig (0x04) >
+  // DecoderSpecificInfo (0x05), each with a 1–4 byte size.
+  int i = 4;
+  int skipSize() {
+    while (esds[i] & 0x80 != 0) {
+      i++;
+    }
+    return ++i;
+  }
+
+  if (esds[i++] != 0x03) return null;
+  skipSize();
+  final int esFlags = esds[i + 2];
+  i += 3;
+  if (esFlags & 0x80 != 0) i += 2; // dependsOn_ES_ID
+  if (esFlags & 0x40 != 0) i += 1 + esds[i]; // URL
+  if (esFlags & 0x20 != 0) i += 2; // OCR_ES_ID
+  if (esds[i++] != 0x04) return null;
+  skipSize();
+  i += 13; // objectType, streamType, bufferSize, maxBitrate, avgBitrate
+  if (esds[i++] != 0x05) return null;
+  skipSize();
+  // AudioSpecificConfig: objectType (5 bits), frequency index (4), channels (4).
+  final int config = (esds[i] << 8) | esds[i + 1];
+  return (config >> 3) & 0x0f;
 }
 
 /// What an MP4 file declares about its video, read straight from the file

@@ -1,16 +1,16 @@
 # Changelog
 
-# Unreleased
+# 1.13.0
 
 ### New
 
-- **iOS/macOS stereo downmix.** Set `AudioConfig(downmixToStereo: true)` to convert multichannel audio to stereo before AAC encoding.
+- **Matroska (`.mkv`) input on iOS/macOS ([#32](https://github.com/Farid023/light_compressor_v2/issues/32)).** AVFoundation can't open Matroska, so the plugin copies its H.264 or HEVC video and AAC audio, without re-encoding, into a temporary `.mp4` and works from that: media info, thumbnails, the estimate and compression. The copy takes about a second for a 700 MB file on a Mac and is reused until `clearCache()`. HDR colour (HLG, PQ with its HDR10 metadata) carries over, so `HdrMode.keep` works too. Other codecs throw `UnsupportedVideoException`. Android already read Matroska. Thanks [@khlebobul](https://github.com/khlebobul) for raising it.
 
 ### Fixed
 
-- **iOS/macOS.** Compression reports a writer error immediately when an audio append fails.
-
-- **iOS/macOS: fixed a crash when re-encoding multichannel audio to AAC.** The encoder now receives the source channel layout. Audio is downmixed to stereo if the layout is missing or the encoder rejects it.
+- **iOS/macOS: re-encoding 5.1 audio crashed the app ([#33](https://github.com/Farid023/light_compressor_v2/issues/33)).** Audio with more than two channels is now downmixed to stereo when it is re-encoded, with an `AudioConfig` or because the source audio isn't AAC: Apple's AAC encoder can't reliably take six channels. Without an `AudioConfig`, AAC audio is still copied through with every channel. Thanks [@khlebobul](https://github.com/khlebobul) for the report and the fix.
+- **iOS/macOS: audio settings the AAC encoder can't take** (e.g. `sampleRate` below 8 kHz) now return an `OnFailure` instead of crashing the app.
+- **iOS/macOS: a failed audio write is reported at once,** instead of after the 30-second stall timeout.
 
 # 1.12.0
 

@@ -58,7 +58,7 @@ Add the dependency:
 
 ```yaml
 dependencies:
-  light_compressor_v2: ^1.12.0
+  light_compressor_v2: ^1.13.0
 ```
 
 ```bash
@@ -287,6 +287,10 @@ first pass overshot the target (an undershoot is kept as-is), roughly doubling t
 time on overshooting clips. `OnSuccess.passesUsed` reports how many passes ran.
 `audioSampleRate` is honoured on iOS/macOS; **Android re-encodes audio at the source
 sample rate** (no resampler), so only the audio `bitrate` applies there.
+On iOS/macOS, re-encoded audio with more than two channels (e.g. 5.1) is
+**downmixed to stereo**: Apple's AAC encoder can't reliably take six channels.
+Android keeps every channel. The passthrough copy (no `AudioConfig`, AAC source)
+keeps every channel on every platform.
 
 ### Trim, rotate, and adjust colour
 
@@ -468,6 +472,16 @@ try {
 - **Dolby Vision on Android** decodes through its base layer (HEVC for profiles
   4, 7 and 8, AVC for 9), so it works on devices without a Dolby Vision decoder.
   Profile 5 has no compatible base layer and is not supported.
+- **Matroska (`.mkv`) input.** Android reads it as it is. iOS/macOS can't open
+  Matroska, so the plugin first copies its H.264 or HEVC video and AAC audio,
+  without re-encoding, into a temporary `.mp4`. That takes about a second for a
+  700 MB file on a Mac, and needs free space as large as the source.
+  `getMediaInfo`, thumbnails, the estimate and the compression all reuse the
+  copy; `clearCache()` deletes it, and a copy left unused for a day goes when the
+  next one is made. Progress starts once the copy is done, and
+  `cancelCompression()` stops the copy too. Other codecs (VP9, AV1, Opus, AC-3,
+  …) fail with `UnsupportedVideoException` on iOS/macOS (an `OnFailure` in a
+  batch).
 - **Audio that isn't AAC** (e.g. the PCM audio many cameras put in `.mov`) is
   re-encoded to AAC on iOS/macOS, since the `.mp4` output only carries AAC
   reliably. Android's `MediaExtractor` cannot read QuickTime PCM (`lpcm`) at all,
@@ -564,7 +578,6 @@ Re-encodes the audio track as AAC. Passed as `audio:` to `compressVideo` / `comp
 |-----------|------|:--------:|---------|-------------|
 | `bitrate` | `int?` | | `null` | Target AAC bitrate in **bits per second** (e.g. `128000`). Must be `> 0`. |
 | `sampleRate` | `int?` | | `null` | Target sample rate in Hz. **iOS/macOS only** — on Android the audio is re-encoded at the source sample rate (no resampler). Must be `> 0`. |
-| `downmixToStereo` | `bool` | | `false` | On iOS/macOS, downmix inputs with more than two channels to stereo before AAC encoding. |
 
 ### `AndroidConfig`
 

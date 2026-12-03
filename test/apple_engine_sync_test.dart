@@ -20,6 +20,7 @@ void main() {
   // Paths (under each platform's Sources root) that must be byte-identical.
   const syncedFiles = <String>[
     'LightCompressor.swift',
+    'MatroskaRemuxer.swift',
     'extensions/Encodable.swift',
   ];
 
