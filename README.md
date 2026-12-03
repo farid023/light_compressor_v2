@@ -472,6 +472,16 @@ try {
 - **Dolby Vision on Android** decodes through its base layer (HEVC for profiles
   4, 7 and 8, AVC for 9), so it works on devices without a Dolby Vision decoder.
   Profile 5 has no compatible base layer and is not supported.
+- **Matroska (`.mkv`) input.** Android reads it as it is. iOS/macOS can't open
+  Matroska, so the plugin first copies its H.264 or HEVC video and AAC audio,
+  without re-encoding, into a temporary `.mp4`. That takes about a second for a
+  700 MB file on a Mac, and needs free space as large as the source.
+  `getMediaInfo`, thumbnails, the estimate and the compression all reuse the
+  copy; `clearCache()` deletes it, and a copy left unused for a day goes when the
+  next one is made. Progress starts once the copy is done, and
+  `cancelCompression()` stops the copy too. Other codecs (VP9, AV1, Opus, AC-3,
+  …) fail with `UnsupportedVideoException` on iOS/macOS (an `OnFailure` in a
+  batch).
 - **Audio that isn't AAC** (e.g. the PCM audio many cameras put in `.mov`) is
   re-encoded to AAC on iOS/macOS, since the `.mp4` output only carries AAC
   reliably. Android's `MediaExtractor` cannot read QuickTime PCM (`lpcm`) at all,

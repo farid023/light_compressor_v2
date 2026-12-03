@@ -72,7 +72,8 @@ flutter:
   # real short .mp4 to enable them). sample.mp4 is video-only; sample_audio.mp4
   # carries an AAC track, which is what exercises the native audio mux;
   # sample_pcm.mov carries PCM audio, which cannot be muxed into .mp4 as-is;
-  # sample_surround.mov / .mp4 carry 5.1 audio (PCM / AAC).
+  # sample_surround.mov / .mp4 carry 5.1 audio (PCM / AAC); the .mkv clips are
+  # Matroska input.
   assets:
     - integration_test/assets/sample.mp4
     - integration_test/assets/sample_audio.mp4
@@ -81,6 +82,10 @@ flutter:
     - integration_test/assets/sample_surround.mp4
     - integration_test/assets/sample_hdr.mp4
     - integration_test/assets/sample_hdr_pq.mp4
+    - integration_test/assets/sample_h264.mkv
+    - integration_test/assets/sample_hevc_hdr.mkv
+    - integration_test/assets/sample_hevc_pq.mkv
+    - integration_test/assets/sample_unsupported.mkv
 
   # To add assets to your application, add an assets section, like this:
   # assets:

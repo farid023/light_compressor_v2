@@ -96,11 +96,14 @@ public enum MediaError: Error {
     case unreadable
     /// A thumbnail frame could not be generated.
     case thumbnailFailed
+    /// The file can't be read for the reason given (e.g. a Matroska codec
+    /// that isn't supported).
+    case unsupported(String)
 
     public var code: String {
         switch self {
         case .notFound: return "VIDEO_NOT_FOUND"
-        case .unreadable: return "UNSUPPORTED_VIDEO"
+        case .unreadable, .unsupported: return "UNSUPPORTED_VIDEO"
         case .thumbnailFailed: return "THUMBNAIL_FAILED"
         }
     }
@@ -110,6 +113,7 @@ public enum MediaError: Error {
         case .notFound: return "The video file was not found at the specified path."
         case .unreadable: return "The video could not be read or has no video track."
         case .thumbnailFailed: return "Could not extract a frame from the video."
+        case .unsupported(let message): return message
         }
     }
 }
@@ -244,6 +248,18 @@ public struct LightCompressor {
             let filePath = (tempDir as NSString).appendingPathComponent(file)
             try FileManager.default.removeItem(atPath: filePath)
         }
+        MatroskaSource.clearCache()
+    }
+
+    /// The file AVFoundation should open for a media helper: [path] itself, or
+    /// an .mp4 copy of a Matroska file's tracks (AVFoundation can't read
+    /// Matroska).
+    private static func openableURL(_ path: String) throws -> URL {
+        do {
+            return try MatroskaSource.playableURL(for: URL(fileURLWithPath: path))
+        } catch let error as MatroskaError {
+            throw MediaError.unsupported(error.message)
+        }
     }
 
     /// Reads metadata (dimensions, duration, bitrate, rotation, frame rate)
@@ -256,7 +272,7 @@ public struct LightCompressor {
             throw MediaError.notFound
         }
         let url = URL(fileURLWithPath: path)
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: try openableURL(path))
         guard let track = asset.tracks(withMediaType: .video).first else {
             throw MediaError.unreadable
         }
@@ -299,8 +315,7 @@ public struct LightCompressor {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
-        let url = URL(fileURLWithPath: path)
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: try openableURL(path))
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -336,8 +351,7 @@ public struct LightCompressor {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
-        let url = URL(fileURLWithPath: path)
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: try openableURL(path))
         let durationSeconds = CMTimeGetSeconds(asset.duration)
 
         let generator = AVAssetImageGenerator(asset: asset)
@@ -384,8 +398,7 @@ public struct LightCompressor {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
-        let url = URL(fileURLWithPath: path)
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: try Self.openableURL(path))
         guard let track = asset.tracks(withMediaType: .video).first else {
             throw MediaError.unreadable
         }
@@ -492,10 +505,10 @@ public struct LightCompressor {
         var nextIndex = 0
         var inFlight = 0
 
-        // Transcodes one video (the whole pass-1/pass-2 flow) and calls `onDone`
-        // exactly once when it reaches a terminal state, freeing its slot.
-        func startVideo(_ index: Int, _ video: Video, onDone: @escaping () -> Void) {
-            let source        = video.source
+        // Transcodes one video (the whole pass-1/pass-2 flow) from [source] and
+        // calls `onDone` exactly once when it reaches a terminal state, freeing
+        // its slot.
+        func transcode(_ index: Int, _ video: Video, from source: URL, onDone: @escaping () -> Void) {
             let destination   = video.destination
             let configuration = video.configuration
 
@@ -714,6 +727,36 @@ public struct LightCompressor {
                         finish(.success(destination), passesUsed: 2)
                     }
                 }
+            }
+        }
+
+        // Starts one video. A Matroska source is copied into an .mp4 first
+        // (AVFoundation can't read Matroska); that takes a while for a big
+        // file, so it runs off the scheduler.
+        func startVideo(_ index: Int, _ video: Video, onDone: @escaping () -> Void) {
+            guard MatroskaSource.isMatroska(video.source) else {
+                transcode(index, video, from: video.source, onDone: onDone)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let source: URL
+                do {
+                    source = try MatroskaSource.playableURL(for: video.source) {
+                        compressionOperation.cancel
+                    }
+                } catch {
+                    completion(.onStart)
+                    if case MatroskaError.cancelled = error {
+                        completion(.onCancelled)
+                    } else if let error = error as? MatroskaError {
+                        completion(.onFailure(index, CompressionError(title: error.message, type: .unsupported)))
+                    } else {
+                        completion(.onFailure(index, CompressionError(title: error.localizedDescription)))
+                    }
+                    onDone()
+                    return
+                }
+                transcode(index, video, from: source, onDone: onDone)
             }
         }
 

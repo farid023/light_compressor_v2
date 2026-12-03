@@ -47,6 +47,25 @@ const String kNoSurroundClipSkipReason =
     'Add the 5.1 clips at example/$kSurroundPcmSampleAssetKey and '
     'example/$kSurroundAacSampleAssetKey to run this test.';
 
+/// Pubspec-relative keys of the Matroska clips, made from the MP4 samples by
+/// `tools/make_mkv.swift` (see its header for the exact commands):
+/// H.264 with B-frames and Xiph-laced AAC in SimpleBlocks; HLG HEVC with
+/// B-frames, BlockGroups, EBML-laced AAC, unknown-size Segment and Clusters and
+/// a Colour element; PQ HEVC with HDR10 metadata and no audio; and a RealVideo
+/// track, which nothing decodes.
+const String kMkvH264SampleAssetKey = 'integration_test/assets/sample_h264.mkv';
+const String kMkvHevcHdrSampleAssetKey =
+    'integration_test/assets/sample_hevc_hdr.mkv';
+const String kMkvHevcPqSampleAssetKey =
+    'integration_test/assets/sample_hevc_pq.mkv';
+const String kMkvUnsupportedSampleAssetKey =
+    'integration_test/assets/sample_unsupported.mkv';
+
+/// Reason shown when a Matroska clip is missing and a test skips.
+const String kNoMkvClipSkipReason =
+    'Add the .mkv clips under example/integration_test/assets/ to run this '
+    'test.';
+
 /// Pubspec-relative key of a short iPhone-style HDR clip: 10-bit HEVC, HLG /
 /// BT.2020, with a Dolby Vision 8.4 configuration. Regenerate from an iPhone
 /// HDR recording with `tools/make_hdr_hlg.swift`.
@@ -88,6 +107,10 @@ Future<String?> prepareSurroundPcmSource() =>
 /// Same as [prepareSampleSource] for the clip with 5.1 AAC audio.
 Future<String?> prepareSurroundAacSource() =>
     _prepareAsset(kSurroundAacSampleAssetKey, 'source_surround.mp4');
+
+/// Same as [prepareSampleSource] for a Matroska clip.
+Future<String?> prepareMkvSource(String assetKey) =>
+    _prepareAsset(assetKey, 'source_${assetKey.split('/').last}');
 
 /// Same as [prepareSampleSource] for the HDR clip.
 Future<String?> prepareHdrSampleSource() =>
