@@ -1,9 +1,11 @@
 // End-to-end tests for the audio paths on the REAL native pipeline (the
 // package unit tests only cover the mocked MethodChannel): the AAC re-encode,
-// and a source whose audio cannot be muxed into the .mp4 output as-is.
+// a source whose audio cannot be muxed into the .mp4 output as-is, and 5.1
+// audio.
 //
-// Uses the bundled clips that actually carry audio — sample_audio.mp4 (AAC)
-// and sample_pcm.mov (16-bit PCM). The tests SKIP when they are absent.
+// Uses the bundled clips that actually carry audio — sample_audio.mp4 (AAC),
+// sample_pcm.mov (16-bit PCM), and sample_surround.mov / sample_surround.mp4
+// (5.1 PCM / 5.1 AAC). The tests SKIP when they are absent.
 //
 //   cd example && flutter test integration_test/audio_test.dart -d <deviceId>
 
@@ -21,10 +23,14 @@ void main() {
   final LightCompressor compressor = LightCompressor();
   String? aacSource;
   String? pcmSource;
+  String? surroundPcmSource;
+  String? surroundAacSource;
 
   setUpAll(() async {
     aacSource = await prepareAudioSampleSource();
     pcmSource = await preparePcmAudioSource();
+    surroundPcmSource = await prepareSurroundPcmSource();
+    surroundAacSource = await prepareSurroundAacSource();
   });
 
   Future<OnSuccess> compress(
@@ -84,36 +90,26 @@ void main() {
       );
       await expectReadableVideo(compressor, ok.destinationPath);
     });
-  });
 
-  testWidgets('re-encoding 5.1 PCM keeps an audio track', (tester) async {
-    if (!Platform.isIOS && !Platform.isMacOS) {
-      return markTestSkipped('Requires AVFoundation');
-    }
-    final source = await prepareSurroundAudioSource();
-    expect(source, isNotNull, reason: 'The 5.1 PCM fixture must be bundled');
-    final audioBytes = await audioTrackBytes(
-      source!,
-      'lc_it_surround',
-      audio: const AudioConfig(bitrate: 128000),
-    );
-    expect(audioBytes, inInclusiveRange(3000, 100000),
-        reason: 'the one-second clip should contain compressed audio');
-  });
+    testWidgets('an AAC sample rate the encoder cannot take fails cleanly', (
+      WidgetTester tester,
+    ) async {
+      if (aacSource == null) return markTestSkipped(kNoAudioClipSkipReason);
 
-  testWidgets('explicit stereo downmix re-encodes 5.1 PCM', (tester) async {
-    if (!Platform.isIOS && !Platform.isMacOS) {
-      return markTestSkipped('Requires AVFoundation');
-    }
-    final source = await prepareSurroundAudioSource();
-    expect(source, isNotNull, reason: 'The 5.1 PCM fixture must be bundled');
-    final audioBytes = await audioTrackBytes(
-      source!,
-      'lc_it_surround_stereo',
-      audio: const AudioConfig(bitrate: 128000, downmixToStereo: true),
-    );
-    expect(audioBytes, inInclusiveRange(3000, 100000),
-        reason: 'the one-second clip should contain compressed audio');
+      // AAC needs at least 8 kHz. iOS/macOS used to crash the app here
+      // (AVAssetWriterInput throws on such settings); Android ignores
+      // sampleRate altogether.
+      final Result result = await compressor.compressVideo(
+        path: aacSource!,
+        videoQuality: VideoQuality.medium,
+        isMinBitrateCheckEnabled: false,
+        video: Video(videoName: 'lc_it_audio_bad_rate'),
+        android: AndroidConfig(isSharedStorage: false),
+        ios: IOSConfig(saveInGallery: false),
+        audio: const AudioConfig(sampleRate: 7000),
+      );
+      expect(result, Platform.isAndroid ? isA<OnSuccess>() : isA<OnFailure>());
+    });
   });
 
   group('non-AAC source audio (real device)', () {
@@ -146,6 +142,66 @@ void main() {
         'lc_it_pcm_reenc',
         audio: const AudioConfig(bitrate: 96000),
       ));
+    });
+  });
+
+  group('5.1 source audio (real device)', () {
+    // Apple's AAC encoder takes six channels only in the AAC channel order, and
+    // only at some bitrates: at 128 kbps it accepts the settings, then fails on
+    // the first sample. So on iOS/macOS a re-encode of audio with more than two
+    // channels is downmixed to stereo (centre and surrounds mixed in, LFE
+    // dropped); Android's AAC encoder keeps all six. Re-encoding it used to
+    // crash on Apple: the AAC settings had six channels and no channel layout.
+    testWidgets('a 5.1 AAC re-encode at a set bitrate succeeds', (
+      WidgetTester tester,
+    ) async {
+      if (surroundAacSource == null) {
+        return markTestSkipped(kNoSurroundClipSkipReason);
+      }
+
+      final OnSuccess ok = await compress(
+        surroundAacSource!,
+        'lc_it_surround_aac',
+        audio: const AudioConfig(bitrate: 128000),
+      );
+      await expectReadableVideo(compressor, ok.destinationPath);
+      final int? channels = readMp4AacChannels(ok.destinationPath);
+      if (Platform.isAndroid) {
+        // MediaCodec's AAC encoder takes the source's six channels as they are.
+        expect(channels, 6);
+      } else {
+        expect(channels, 2, reason: 'downmixed to stereo AAC');
+      }
+    });
+
+    testWidgets('5.1 PCM is re-encoded to stereo AAC', (
+      WidgetTester tester,
+    ) async {
+      if (surroundPcmSource == null) {
+        return markTestSkipped(kNoSurroundClipSkipReason);
+      }
+      if (Platform.isAndroid) {
+        return markTestSkipped('Android cannot read QuickTime lpcm audio');
+      }
+
+      // PCM is always re-encoded, even with no AudioConfig.
+      final OnSuccess ok = await compress(surroundPcmSource!, 'lc_it_surround');
+      await expectReadableVideo(compressor, ok.destinationPath);
+      expect(readMp4AacChannels(ok.destinationPath), 2);
+    });
+
+    testWidgets('5.1 AAC is copied through untouched by default', (
+      WidgetTester tester,
+    ) async {
+      if (surroundAacSource == null) {
+        return markTestSkipped(kNoSurroundClipSkipReason);
+      }
+
+      final OnSuccess ok =
+          await compress(surroundAacSource!, 'lc_it_surround_copy');
+      await expectReadableVideo(compressor, ok.destinationPath);
+      expect(readMp4AacChannels(ok.destinationPath), 6,
+          reason: 'with no AudioConfig, AAC audio is not re-encoded');
     });
   });
 }

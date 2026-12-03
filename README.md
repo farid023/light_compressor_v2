@@ -287,6 +287,10 @@ first pass overshot the target (an undershoot is kept as-is), roughly doubling t
 time on overshooting clips. `OnSuccess.passesUsed` reports how many passes ran.
 `audioSampleRate` is honoured on iOS/macOS; **Android re-encodes audio at the source
 sample rate** (no resampler), so only the audio `bitrate` applies there.
+On iOS/macOS, re-encoded audio with more than two channels (e.g. 5.1) is
+**downmixed to stereo**: Apple's AAC encoder can't reliably take six channels.
+Android keeps every channel. The passthrough copy (no `AudioConfig`, AAC source)
+keeps every channel on every platform.
 
 ### Trim, rotate, and adjust colour
 
@@ -564,7 +568,6 @@ Re-encodes the audio track as AAC. Passed as `audio:` to `compressVideo` / `comp
 |-----------|------|:--------:|---------|-------------|
 | `bitrate` | `int?` | | `null` | Target AAC bitrate in **bits per second** (e.g. `128000`). Must be `> 0`. |
 | `sampleRate` | `int?` | | `null` | Target sample rate in Hz. **iOS/macOS only** — on Android the audio is re-encoded at the source sample rate (no resampler). Must be `> 0`. |
-| `downmixToStereo` | `bool` | | `false` | On iOS/macOS, downmix inputs with more than two channels to stereo before AAC encoding. |
 
 ### `AndroidConfig`
 

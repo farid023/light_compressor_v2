@@ -119,7 +119,8 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   `unknown` failure by words in its message (`codec`, `format`, `track`,
   `permission`, `not found`, …) and *throws* instead of returning `OnFailure`. Keep
   new native failure text free of those words unless it should throw
-  (`describeFailure` and the stall messages are worded for that).
+  (`describeFailure`, the stall messages and Apple's AAC-settings message are
+  worded for that).
 - **Batch order + resilience.** Results return in the same order as the input
   `paths`, and one video failing must never abort the others (its slot becomes an
   `OnFailure`). Verified by the *batch resilience* group in
@@ -181,6 +182,12 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   through; Apple re-encodes any other format (e.g. `.mov` PCM) instead of
   copying it into the .mp4. Android's `MediaExtractor` cannot read QuickTime
   `lpcm` at all (`application/octet-stream`), so that track is dropped there.
+  When Apple re-encodes audio with more than two channels it downmixes to
+  stereo: its AAC encoder takes six channels only in the AAC channel order and
+  only at some bitrates (at 128 kbps it passes `canApply`, then fails on the
+  first sample). Android's AAC encoder keeps all six, and passthrough keeps
+  every channel everywhere. AAC settings that fail
+  `canApply` end the pass with a failure — `AVAssetWriterInput` would throw.
 
 ---
 
@@ -479,7 +486,11 @@ The demo app is also the only place the native pipeline runs end-to-end.
     output-control options (target size, frame-rate downsample, AAC audio re-encode
     — plus a PCM-audio `.mov` source, checked by the audio track's size —
     two-pass). The corrective second pass only runs when pass 1 overshoots, so a
-    highly compressible clip stays single-pass (`passesUsed == 1`).
+    highly compressible clip stays single-pass (`passesUsed == 1`). The audio
+    test also covers 5.1 sources (stereo when re-encoded on Apple, six channels
+    on Android and when copied — read from the `esds` box by
+    `readMp4AacChannels`) and an AAC
+    sample rate the encoder rejects.
   - [`integration_test/edit_test.dart`](example/integration_test/edit_test.dart)
     — the native editing: trim yields an output of ~the requested length (and
     shorter than the source), a 90° rotate swaps the displayed dims vs an
@@ -515,9 +526,11 @@ The demo app is also the only place the native pipeline runs end-to-end.
     ~5 KB is treated as the placeholder). The clip is excluded from the published
     package — see `.pubignore`. `sample.mp4` is video-only; the other fixtures
     carry what it lacks — `sample_audio.mp4` (AAC), `sample_pcm.mov` (PCM audio),
-    `sample_hdr.mp4` (HLG + Dolby Vision 8.4) and `sample_hdr_pq.mp4` (PQ /
-    HDR10). The last three are generated natively on macOS by the AVFoundation
-    scripts in `integration_test/tools/` (no ffmpeg).
+    `sample_hdr.mp4` (HLG + Dolby Vision 8.4), `sample_hdr_pq.mp4` (PQ /
+    HDR10), `sample_surround.mov` (5.1 PCM) and `sample_surround.mp4` (5.1 AAC).
+    All but `sample_surround.mov` (made with AVFoundation) are generated
+    natively on macOS by the AVFoundation scripts in `integration_test/tools/`
+    (no ffmpeg).
 
 ---
 

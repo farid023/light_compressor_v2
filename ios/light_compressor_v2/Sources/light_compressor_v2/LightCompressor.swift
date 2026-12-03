@@ -131,7 +131,6 @@ public struct LightCompressor {
             public let videoFps: Int?
             public let audioBitrate: Int?
             public let audioSampleRate: Int?
-            public let audioDownmixToStereo: Bool
             public let disableAudio: Bool
             public let keepOriginalResolution: Bool
             public let videoSize: CGSize?
@@ -165,7 +164,6 @@ public struct LightCompressor {
                 videoFps: Int? = nil,
                 audioBitrate: Int? = nil,
                 audioSampleRate: Int? = nil,
-                audioDownmixToStereo: Bool = false,
                 twoPass: Bool = false,
                 trimStartMs: Int? = nil,
                 trimEndMs: Int? = nil,
@@ -183,7 +181,6 @@ public struct LightCompressor {
                 self.videoFps = videoFps
                 self.audioBitrate = audioBitrate
                 self.audioSampleRate = audioSampleRate
-                self.audioDownmixToStereo = audioDownmixToStereo
                 self.disableAudio = disableAudio
                 self.keepOriginalResolution = keepOriginalResolution
                 self.videoSize = videoSize
@@ -904,7 +901,6 @@ public struct LightCompressor {
         let reEncodeAudio = !configuration.disableAudio
             && (configuration.audioBitrate != nil
                 || configuration.audioSampleRate != nil
-                || configuration.audioDownmixToStereo
                 || !sourceAudioIsAAC)
         var audioWriterInput: AVAssetWriterInput?
         var audioReader: AVAssetReader?
@@ -931,24 +927,23 @@ public struct LightCompressor {
                 if let bitrate = configuration.audioBitrate {
                     aac[AVEncoderBitRateKey] = bitrate
                 }
-                // Decode to PCM and match the AAC writer's channel count.
+                // The reader decodes to PCM so the writer can re-encode.
                 var pcm: [String: Any] = [AVFormatIDKey: Int(kAudioFormatLinearPCM)]
                 if channels > 2 {
-                    var layoutSize = 0
-                    if !configuration.audioDownmixToStereo, let description,
-                       let layout = CMAudioFormatDescriptionGetChannelLayout(description, sizeOut: &layoutSize),
-                       layoutSize > 0 {
-                        aac[AVChannelLayoutKey] = Data(bytes: layout, count: layoutSize)
-                    }
-                    if aac[AVChannelLayoutKey] == nil ||
-                       !videoWriter.canApply(outputSettings: aac, forMediaType: .audio) {
-                        aac.removeValue(forKey: AVChannelLayoutKey)
-                        aac[AVNumberOfChannelsKey] = 2
-                        pcm[AVNumberOfChannelsKey] = 2
-                    }
+                    // More than two channels are downmixed to stereo by the
+                    // reader (centre and surrounds mixed in, LFE dropped).
+                    // Apple's AAC encoder takes six channels only in the AAC
+                    // channel order, and only at some bitrates: at 128 kbps it
+                    // passes canApply, then fails on the first sample.
+                    aac[AVNumberOfChannelsKey] = 2
+                    pcm[AVNumberOfChannelsKey] = 2
                 }
+                // Settings the AAC encoder can't take (e.g. a sample rate below
+                // 8 kHz) would make AVAssetWriterInput throw, crashing the app.
+                // Worded so Dart returns an OnFailure instead of throwing.
                 guard videoWriter.canApply(outputSettings: aac, forMediaType: .audio) else {
-                    onPassComplete(.failure(CompressionError(title: "Unsupported AAC audio settings")))
+                    onPassComplete(.failure(CompressionError(
+                        title: "The AAC encoder can't take these audio settings (sample rate, bitrate or channels).")))
                     return
                 }
                 writerSettings = aac
