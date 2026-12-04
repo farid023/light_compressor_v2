@@ -237,6 +237,49 @@ class Mp4VideoFacts {
 int _u32(Uint8List b, int i) =>
     (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
 
+/// The types of the top-level boxes of the MP4 at [path], in file order (e.g.
+/// `[ftyp, moov, free, mdat]`). Reads only the box headers, so it is cheap
+/// for a large output too.
+List<String> readMp4TopLevelBoxes(String path) {
+  final RandomAccessFile file = File(path).openSync();
+  try {
+    final int length = file.lengthSync();
+    final List<String> types = <String>[];
+    int pos = 0;
+    while (pos + 8 <= length) {
+      file.setPositionSync(pos);
+      final Uint8List header = file.readSync(16);
+      int size = _u32(header, 0);
+      int headerSize = 8;
+      if (size == 1 && header.length == 16) {
+        size = (_u32(header, 8) << 32) | _u32(header, 12);
+        headerSize = 16;
+      } else if (size == 0) {
+        size = length - pos; // Runs to the end of the file.
+      }
+      types.add(String.fromCharCodes(header.sublist(4, 8)));
+      if (size < headerSize) break;
+      pos += size;
+    }
+    return types;
+  } finally {
+    file.closeSync();
+  }
+}
+
+/// Asserts the MP4 at [path] is faststart: its `moov` box comes before its
+/// first `mdat`.
+void expectFaststart(String path) {
+  final List<String> boxes = readMp4TopLevelBoxes(path);
+  expect(boxes, contains('moov'), reason: 'no moov in $boxes');
+  expect(boxes, contains('mdat'), reason: 'no mdat in $boxes');
+  expect(
+    boxes.indexOf('moov'),
+    lessThan(boxes.indexOf('mdat')),
+    reason: 'moov must precede mdat, got $boxes',
+  );
+}
+
 /// Reads [Mp4VideoFacts] from the MP4 at [path].
 Mp4VideoFacts readMp4VideoFacts(String path) {
   final Uint8List bytes = File(path).readAsBytesSync();
