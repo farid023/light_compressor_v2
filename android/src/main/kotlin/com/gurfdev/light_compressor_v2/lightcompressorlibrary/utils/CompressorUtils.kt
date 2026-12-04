@@ -44,14 +44,16 @@ object CompressorUtils {
     }
 
     /**
-     * Set output parameters like bitrate and frame rate
+     * Set output parameters like bitrate and frame rate. [newFrameRate] is the
+     * rate the encoder runs at (see [encodedFrameRate]); the level is chosen
+     * for it.
      */
     fun setOutputFileParameters(
         inputFormat: MediaFormat,
         outputFormat: MediaFormat,
         newBitrate: Int,
+        newFrameRate: Int,
     ) {
-        val newFrameRate = getFrameRate(inputFormat)
         val iFrameInterval = getIFrameIntervalRate(inputFormat)
         outputFormat.apply {
 
@@ -129,9 +131,17 @@ object CompressorUtils {
         }
     }
 
-    private fun getFrameRate(format: MediaFormat): Int {
-        return if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) format.getInteger(MediaFormat.KEY_FRAME_RATE)
-        else 30
+    /**
+     * The track's frame rate as the container states it, or 0 when it doesn't.
+     * Some extractors store it as a float.
+     */
+    fun frameRateOf(format: MediaFormat): Int {
+        if (!format.containsKey(MediaFormat.KEY_FRAME_RATE)) return 0
+        return try {
+            format.getInteger(MediaFormat.KEY_FRAME_RATE)
+        } catch (e: ClassCastException) {
+            try { format.getFloat(MediaFormat.KEY_FRAME_RATE).roundToInt() } catch (e: Exception) { 0 }
+        }
     }
 
     private fun getIFrameIntervalRate(format: MediaFormat): Int {
@@ -305,14 +315,21 @@ object CompressorUtils {
     /**
      * The output size for a [width] x [height] target, as encoded (already
      * upright), rounded to what the [mime] encoder takes without distorting
-     * the picture. See [alignOutputSize].
+     * the picture (see [alignOutputSize]) — and stepped down, keeping its
+     * shape, when that encoder can't run it at [frameRate] (see
+     * [fitOutputSize]): a 4K60 source on an encoder that does 4K only at 30.
      */
-    fun encoderOutputSize(mime: String, width: Double, height: Double): Pair<Int, Int> {
+    fun encoderOutputSize(mime: String, width: Double, height: Double, frameRate: Int): Pair<Int, Int> {
         val video = defaultEncoderCapabilities(mime)?.videoCapabilities
             ?: return Pair(roundDimension(width), roundDimension(height))
-        return alignOutputSize(
-            width, height, video.widthAlignment, video.heightAlignment,
-        ) { w, h -> video.isSizeSupported(w, h) }
+        val align = { w: Double, h: Double ->
+            alignOutputSize(w, h, video.widthAlignment, video.heightAlignment) { aw, ah ->
+                video.isSizeSupported(aw, ah)
+            }
+        }
+        return fitOutputSize(width, height, frameRate, align) { w, h, fps ->
+            runCatching { video.areSizeAndRateSupported(w, h, fps.toDouble()) }.getOrDefault(true)
+        }
     }
 
     fun isHevcHardwareEncoderAvailable(): Boolean =

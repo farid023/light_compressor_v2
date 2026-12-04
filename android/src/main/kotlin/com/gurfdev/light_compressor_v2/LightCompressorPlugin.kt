@@ -24,6 +24,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoFormat
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoQuality
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.*
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.encodedFrameRate
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.FrameGrabber
 import com.google.gson.Gson
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -783,6 +784,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         val videoHeight: Int? = call.argument("videoHeight")
         val videoBitrateInMbps: Number? = call.argument("videoBitrateInMbps")
         val disableAudio: Boolean = call.argument("disableAudio") ?: false
+        val videoFormat = parseVideoFormat(call)
         val quality: VideoQuality = when (call.argument<String>("videoQuality")) {
             "very_low"  -> VideoQuality.VERY_LOW
             "low"       -> VideoQuality.LOW
@@ -822,8 +824,9 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
 
                 // Output resolution — mirror Compressor: resizer/custom/source,
                 // turned upright on 90°/270°, then rounded to what the encoder
-                // takes. The estimate doesn't know the codec, so it rounds for
-                // the default H.264 encoder.
+                // of the requested codec (H.264 when the device has no hardware
+                // HEVC encoder, as when compressing) takes — stepped down when
+                // it can't run that size at the source's frame rate.
                 val rawWidth: Double
                 val rawHeight: Double
                 when {
@@ -837,10 +840,15 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     }
                 }
                 val quarterTurn = rotation == 90 || rotation == 270
+                val mime =
+                    if (videoFormat == VideoFormat.H265 && CompressorUtils.isHevcHardwareEncoderAvailable())
+                        MediaFormat.MIMETYPE_VIDEO_HEVC
+                    else MediaFormat.MIMETYPE_VIDEO_AVC
                 val (outWidth, outHeight) = CompressorUtils.encoderOutputSize(
-                    MediaFormat.MIMETYPE_VIDEO_AVC,
+                    mime,
                     if (quarterTurn) rawHeight else rawWidth,
                     if (quarterTurn) rawWidth else rawHeight,
+                    encodedFrameRate(readVideoFrameRate(file.absolutePath), null),
                 )
 
                 // Target video bitrate — the same value compression would request.
@@ -896,6 +904,20 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
             if (index < 0) null else CompressorUtils.isHdr(extractor.getTrackFormat(index))
         } catch (e: Exception) {
             null
+        } finally {
+            try { extractor.release() } catch (ignored: Exception) {}
+        }
+    }
+
+    /** The video track's frame rate as the compressor reads it, or 0 when unknown. */
+    private fun readVideoFrameRate(path: String): Int {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(path)
+            val index = CompressorUtils.findTrack(extractor, isVideo = true)
+            if (index < 0) 0 else CompressorUtils.frameRateOf(extractor.getTrackFormat(index))
+        } catch (e: Exception) {
+            0
         } finally {
             try { extractor.release() } catch (ignored: Exception) {}
         }

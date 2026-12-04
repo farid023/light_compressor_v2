@@ -12,6 +12,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoFormat
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.Configuration
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.encoderOutputSize
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.findTrack
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.frameRateOf
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.isHdr
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.isHevcHardwareEncoderAvailable
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.getBitrate
@@ -22,6 +23,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUt
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.setOutputFileParameters
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.StallWatchdog
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.describeFailure
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.encodedFrameRate
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -279,11 +281,18 @@ object Compressor {
             else
                 MIME_TYPE
 
+        // The rate the encoder runs at: the source's, or a lower videoFps.
+        val sourceVideoTrack = findTrack(extractor, isVideo = true)
+        val sourceFps =
+            if (sourceVideoTrack >= 0) frameRateOf(extractor.getTrackFormat(sourceVideoTrack)) else 0
+        val outputFps = encodedFrameRate(sourceFps, configuration.videoFps)
+
         //Handle new width and height values. Computed before the bitrate so the
         //target-size solver can scale its floor to the OUTPUT resolution. The
         //encoder gets the frame upright (sides swapped for a quarter-turn
         //source), so the size is aligned in that orientation and kept in the
-        //stored one until the swap below.
+        //stored one until the swap below. A size the encoder can't run at
+        //outputFps is stepped down until it can.
         val resizer = configuration.resizer
         val target = resizer?.resize(width, height) ?: Pair(width, height)
         val quarterTurn = rotation == 90 || rotation == 270
@@ -291,6 +300,7 @@ object Compressor {
             outputMime,
             if (quarterTurn) target.second else target.first,
             if (quarterTurn) target.first else target.second,
+            outputFps,
         )
         var newWidth = if (quarterTurn) upright.second else upright.first
         var newHeight = if (quarterTurn) upright.first else upright.second
@@ -375,7 +385,7 @@ object Compressor {
                 DEBUG_TAG,
                 "plan #$index out=${redact(destination)} dims=${newWidth}x$newHeight " +
                     "bitrate=$newBitrate codec=${if (outputMime == HEVC_MIME) "h265" else "h264"} " +
-                    "fps=${configuration.videoFps ?: "src"} " +
+                    "fps=$outputFps " +
                     "target=${configuration.targetSizeBytes ?: "-"} targetMet=$targetSizeMet " +
                     "twoPass=$twoPassEnabled rotation=$rotation " +
                     "color=[$colorBrightness,$colorContrast,$colorSaturation]",
@@ -387,7 +397,7 @@ object Compressor {
         var result = start(
             index, newWidth, newHeight, destination, newBitrate,
             configuration.disableAudio, extractor, listener, outDurationUs, rotation,
-            outputMime, targetSizeMet, configuration.videoFps, audioTranscode,
+            outputMime, targetSizeMet, configuration.videoFps, outputFps, audioTranscode,
             trimStartUs, loopTrimEndUs,
             colorBrightness, colorContrast, colorSaturation,
         )
@@ -419,7 +429,7 @@ object Compressor {
                         index, newWidth, newHeight, tempDest, adjusted,
                         configuration.disableAudio, pass2Extractor, listener,
                         outDurationUs, rotation, outputMime, targetSizeMet,
-                        configuration.videoFps, audioTranscode,
+                        configuration.videoFps, outputFps, audioTranscode,
                         trimStartUs, loopTrimEndUs,
                         colorBrightness, colorContrast, colorSaturation,
                     )
@@ -492,6 +502,7 @@ object Compressor {
         outputMime: String,
         targetSizeMet: Boolean,
         videoFps: Int?,
+        frameRate: Int,
         audioTranscode: AudioTranscodeResult?,
         trimStartUs: Long,
         trimEndUs: Long,
@@ -559,9 +570,7 @@ object Compressor {
                 // only when it is below the source rate (never duplicate frames).
                 // frameIntervalUs == 0 disables dropping; nextEmitUs tracks the
                 // timestamp of the next frame to keep.
-                val sourceFps =
-                    if (inputFormat.containsKey(MediaFormat.KEY_FRAME_RATE))
-                        inputFormat.getInteger(MediaFormat.KEY_FRAME_RATE) else 0
+                val sourceFps = frameRateOf(inputFormat)
                 val frameIntervalUs =
                     if (videoFps != null && videoFps > 0 && (sourceFps <= 0 || videoFps < sourceFps))
                         1_000_000L / videoFps else 0L
@@ -579,15 +588,14 @@ object Compressor {
                 val outputFormat: MediaFormat =
                     MediaFormat.createVideoFormat(outputMime, newWidth, newHeight)
                 //set output format
+                // frameRate is the reduced rate when downsampling, so the
+                // output format and its level describe what is encoded.
                 setOutputFileParameters(
                     inputFormat,
                     outputFormat,
                     newBitrate,
+                    frameRate,
                 )
-                // When downsampling, report the reduced rate on the output format.
-                if (frameIntervalUs > 0L && videoFps != null) {
-                    outputFormat.setInteger(MediaFormat.KEY_FRAME_RATE, videoFps)
-                }
 
                 var decoder: MediaCodec? = null
                 var encoder: MediaCodec? = null
