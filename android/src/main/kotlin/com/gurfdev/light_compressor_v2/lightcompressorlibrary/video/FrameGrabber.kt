@@ -8,6 +8,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Build
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.StallWatchdog
 
 /**
  * Decodes one frame straight from a video track, for when
@@ -28,11 +29,17 @@ object FrameGrabber {
     private const val TIMEOUT_US = 10_000L
     private const val IMAGE_WAIT_MS = 2_500L
 
+    // A decoder that delivers nothing for this long is treated as stuck, so
+    // the grab fails instead of never returning.
+    private const val STALL_TIMEOUT_MS = 10_000L
+
     /**
-     * Returns the sync frame at or before [positionUs], upright, or null when
-     * the track cannot be decoded. Matches `OPTION_CLOSEST_SYNC`.
+     * Returns a frame near [positionUs], upright, or null when the track cannot
+     * be decoded: the sync frame at or before it (matching
+     * `OPTION_CLOSEST_SYNC`), or — when [exact] — the frame nearest to it,
+     * decoded forward from that sync frame (matching `OPTION_CLOSEST`).
      */
-    fun frameAt(path: String, positionUs: Long): Bitmap? {
+    fun frameAt(path: String, positionUs: Long, exact: Boolean = false): Bitmap? {
         val extractor = MediaExtractor()
         var reader: ImageReader? = null
         var inputSurface: InputSurface? = null
@@ -71,9 +78,12 @@ object FrameGrabber {
             codec.start()
             extractor.seekTo(positionUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
+            val picker = FramePicker(positionUs, exact)
+            val watchdog = StallWatchdog(STALL_TIMEOUT_MS)
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             while (true) {
+                watchdog.check("thumbnail decode")
                 if (!inputDone) {
                     val inIndex = codec.dequeueInputBuffer(TIMEOUT_US)
                     if (inIndex >= 0) {
@@ -89,17 +99,38 @@ object FrameGrabber {
                 }
                 val outIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)
                 if (outIndex < 0) continue
+                watchdog.progressed()
+                val endOfStream = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 if (info.size > 0) {
-                    // The first decoded frame after the seek is the sync frame.
-                    codec.releaseOutputBuffer(outIndex, true)
-                    output.awaitNewImage()
-                    output.drawImage()
-                    input.setPresentationTime(info.presentationTimeUs * 1000)
-                    input.swapBuffers()
-                    return readFrame(imageReader, width, height)
+                    // Rendering a frame latches it into the SurfaceTexture, so
+                    // the last one rendered is what drawImage() draws.
+                    when (picker.onFrame(info.presentationTimeUs)) {
+                        FramePicker.Decision.TAKE -> {
+                            codec.releaseOutputBuffer(outIndex, true)
+                            output.awaitNewImage()
+                            return draw(output, input, imageReader, picker.keptUs ?: 0L)
+                        }
+                        FramePicker.Decision.KEEP -> {
+                            codec.releaseOutputBuffer(outIndex, true)
+                            output.awaitNewImage()
+                        }
+                        FramePicker.Decision.TAKE_KEPT -> {
+                            codec.releaseOutputBuffer(outIndex, false)
+                            return draw(output, input, imageReader, picker.keptUs ?: 0L)
+                        }
+                        FramePicker.Decision.SKIP -> codec.releaseOutputBuffer(outIndex, false)
+                    }
+                } else {
+                    codec.releaseOutputBuffer(outIndex, false)
                 }
-                codec.releaseOutputBuffer(outIndex, false)
-                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return null
+                if (endOfStream) {
+                    // The target is past the last frame: use the last one kept.
+                    return if (picker.keptUs != null) {
+                        draw(output, input, imageReader, picker.keptUs ?: 0L)
+                    } else {
+                        null
+                    }
+                }
             }
         } catch (e: Exception) {
             return null
@@ -111,6 +142,19 @@ object FrameGrabber {
             try { reader?.close() } catch (ignored: Exception) {}
             try { extractor.release() } catch (ignored: Exception) {}
         }
+    }
+
+    /** Draws the frame latched in [output] into [reader] and copies it out. */
+    private fun draw(
+        output: OutputSurface,
+        input: InputSurface,
+        reader: ImageReader,
+        presentationUs: Long,
+    ): Bitmap? {
+        output.drawImage()
+        input.setPresentationTime(presentationUs * 1000)
+        input.swapBuffers()
+        return readFrame(reader, reader.width, reader.height)
     }
 
     /** Waits for the drawn frame to land in [reader] and copies it out. */

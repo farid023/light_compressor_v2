@@ -696,6 +696,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
         val positionInMs: Int = (call.argument<Int>("positionInMs") ?: 0).coerceAtLeast(0)
         val quality: Int = (call.argument<Int>("quality") ?: 50).coerceIn(0, 100)
+        val exact: Boolean = call.argument<Boolean>("exact") ?: false
 
         Thread {
             val retriever = MediaMetadataRetriever()
@@ -706,7 +707,8 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     return@Thread
                 }
                 retriever.setDataSource(file.absolutePath)
-                val bitmap: Bitmap? = frameAt(retriever, file.absolutePath, positionInMs * 1000L)
+                val bitmap: Bitmap? =
+                    frameAt(retriever, file.absolutePath, positionInMs * 1000L, exact)
                 if (bitmap == null) {
                     postError(result, "THUMBNAIL_FAILED", "Could not extract a frame at ${positionInMs}ms.")
                     return@Thread
@@ -749,7 +751,9 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     val positionInMs =
                         ((req["positionInMs"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
                     val quality = ((req["quality"] as? Number)?.toInt() ?: 50).coerceIn(0, 100)
-                    val bitmap: Bitmap? = frameAt(retriever, file.absolutePath, positionInMs * 1000L)
+                    val exact = req["exact"] as? Boolean ?: false
+                    val bitmap: Bitmap? =
+                        frameAt(retriever, file.absolutePath, positionInMs * 1000L, exact)
                     if (bitmap == null) {
                         postError(result, "THUMBNAIL_FAILED", "Could not extract a frame at ${positionInMs}ms.")
                         return@Thread
@@ -872,20 +876,27 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }.start()
     }
 
-    // Reads the video track's duration (microseconds) and bitrate (bps) from
-    // the container, used as a fallback when MediaMetadataRetriever does not
-    // expose them. Returns nulls when unavailable.
     /**
-     * The sync frame at [positionUs], via the retriever — or, when it cannot
-     * decode the track (a Dolby Vision recording on a device without a Dolby
-     * Vision decoder), decoded directly by [FrameGrabber].
+     * The frame at [positionUs], via the retriever — or, when it cannot decode
+     * the track (a Dolby Vision recording on a device without a Dolby Vision
+     * decoder), decoded directly by [FrameGrabber]. The sync frame at or
+     * before it by default; with [exact], the frame nearest to it.
      */
-    private fun frameAt(retriever: MediaMetadataRetriever, path: String, positionUs: Long): Bitmap? =
+    private fun frameAt(
+        retriever: MediaMetadataRetriever,
+        path: String,
+        positionUs: Long,
+        exact: Boolean,
+    ): Bitmap? =
         try {
-            retriever.getFrameAtTime(positionUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            retriever.getFrameAtTime(
+                positionUs,
+                if (exact) MediaMetadataRetriever.OPTION_CLOSEST
+                else MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            )
         } catch (e: Exception) {
             null
-        } ?: FrameGrabber.frameAt(path, positionUs)
+        } ?: FrameGrabber.frameAt(path, positionUs, exact)
 
     /** Whether the video track is HDR (HLG / PQ, or Dolby Vision); null if unreadable. */
     private fun readIsHdr(path: String): Boolean? {
@@ -901,6 +912,9 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
     }
 
+    // Reads the video track's duration (microseconds) and bitrate (bps) from
+    // the container, used as a fallback when MediaMetadataRetriever does not
+    // expose them. Returns nulls when unavailable.
     private fun readTrackDurationAndBitrate(path: String): Pair<Long?, Int?> {
         val extractor = MediaExtractor()
         return try {

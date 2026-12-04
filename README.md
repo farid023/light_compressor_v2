@@ -382,13 +382,18 @@ final String thumb = await compressor.getVideoThumbnail(
   '/path/to/video.mp4', positionInMs: 2000, quality: 80,
 );
 
+// The frame at exactly that time, not the nearest keyframe (slower).
+final String exactThumb = await compressor.getVideoThumbnail(
+  '/path/to/video.mp4', positionInMs: 2000, exact: true,
+);
+
 // Several frames in one native call (paths returned in request order).
 final List<String> thumbs = await compressor.getVideoThumbnails(
   '/path/to/video.mp4',
   const <ThumbnailRequest>[
     ThumbnailRequest(positionInMs: 0),
     ThumbnailRequest(positionInMs: 1000, quality: 80),
-    ThumbnailRequest(positionInMs: 2000),
+    ThumbnailRequest(positionInMs: 2000, exact: true),
   ],
 );
 
@@ -398,6 +403,12 @@ final CompressionEstimate est = await compressor.getCompressionEstimate(
 );
 print('~${est.estimatedSizeBytes} bytes, ${est.outputWidth}×${est.outputHeight}');
 ```
+
+By default a thumbnail is the **nearest keyframe**: fast, but it can be a second
+or more away from `positionInMs`, depending on how often the video has keyframes.
+Pass `exact: true` (on `getVideoThumbnail`, or per `ThumbnailRequest`) for the
+frame at — or nearest to — the requested time. That decodes forward from the
+previous keyframe, so it is slower, the more so the further the keyframe is.
 
 ### Running-state and cache
 
@@ -678,6 +689,7 @@ A pre-flight prediction. Approximate — no transcode is run.
 |-----------|------|---------|-------------|
 | `positionInMs` | `int` | — | Frame timecode in milliseconds (clamped to the video duration). |
 | `quality` | `int` | `50` | JPEG quality, `0` (smallest) to `100` (best). |
+| `exact` | `bool` | `false` | `true`: the frame at (or nearest to) `positionInMs`, decoded from the previous keyframe (slower). `false`: the nearest keyframe (fast). |
 
 ### Exceptions
 
@@ -700,7 +712,7 @@ All extend `LightCompressorException` (catch the base type to handle any):
 | `onProgressDetail` | `Stream<CompressionProgress>` | Single-video progress with ETA, elapsed time and bytes written. |
 | `onBatchUpdate` | `Stream<BatchEvent>` | Per-video + overall progress and completion events during `compressVideos`. |
 | `getMediaInfo()` | `Future<MediaInfo>` | Read video metadata. |
-| `getVideoThumbnail()` | `Future<String>` | Extract a JPEG frame; returns its file path. |
+| `getVideoThumbnail()` | `Future<String>` | Extract a JPEG frame (the nearest keyframe, or the exact frame with `exact: true`); returns its file path. |
 | `getVideoThumbnails()` | `Future<List<String>>` | Extract several frames in one call; returns paths in request order. |
 | `getCompressionEstimate()` | `Future<CompressionEstimate>` | Predict the output size/bitrate/resolution without transcoding. |
 | `isCompressing()` | `Future<bool>` | Whether a compression (single or batch) is currently running. |

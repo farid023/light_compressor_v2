@@ -74,7 +74,8 @@ plugin:
   `Encodable.toJson`) that Dart `jsonDecode`s.
 - `startBatchCompression` returns a **`List` of maps directly** (no JSON string).
 - `getMediaInfo` returns a map (incl. a bool `isHdr`: HLG/PQ transfer or Dolby
-  Vision); `getVideoThumbnail` returns a path string. Both
+  Vision); `getVideoThumbnail` returns a path string (its args carry a bool
+  `exact`; each `getVideoThumbnails` request map carries its own). Both
   report errors as a `PlatformException` (`result.error(code, …)`) with codes
   `VIDEO_NOT_FOUND` / `PERMISSION_DENIED` / `UNSUPPORTED_VIDEO` /
   `MEDIA_INFO_FAILED` / `THUMBNAIL_FAILED`.
@@ -132,6 +133,11 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   throttles *starts*, it must never *skip* a video (Apple keeps starting queued
   videos even after a cancel, so each one still reports). Don't let throttling
   break the "same order / every slot replies" guarantee above.
+- **Thumbnails are keyframes unless `exact`.** The default stays fast: Android
+  `OPTION_CLOSEST_SYNC` (and `FrameGrabber`'s first frame after the seek),
+  Apple a ±1 s tolerance. `exact` asks for the frame nearest to the time:
+  `OPTION_CLOSEST`, `FrameGrabber` decoding forward to it (`FramePicker`), and
+  a zero tolerance on Apple (the frame shown at that time).
 - **HEVC fallback is silent.** `videoFormat: h265` falls back to H.264 when the
   device has no hardware HEVC encoder; the caller learns the truth only from
   `OnSuccess.usedFormat`. Never *fail* just because HEVC is unavailable.
@@ -268,7 +274,9 @@ encodes/decodes the channel contract.
   the output-control keys `targetSizeBytes` / `videoFps` / `audioBitrate` /
   `audioSampleRate` / `twoPass`, the nested `edit` map
   (`trimStartMs` / `trimEndMs` / `rotationDegrees`), the batch-only
-  `maxConcurrent`, and the opt-in `debugLogging`, …) must match the keys the
+  `maxConcurrent`, the opt-in `debugLogging`, and the thumbnail keys
+  `positionInMs` / `quality` / `exact` (top-level for `getVideoThumbnail`, per
+  map in `requests` for `getVideoThumbnails`), …) must match the keys the
   natives read via
   `call.argument(...)` / `args[...]`. Renaming a key here means renaming it in all
   three natives.
@@ -353,6 +361,9 @@ a vendored fork of the LightCompressor library:
   is the thumbnail fallback when `MediaMetadataRetriever` cannot decode a frame
   (Dolby Vision / 10-bit): the compressor's own decode → SurfaceTexture → GL
   path, drawn into an RGBA `ImageReader`.
+  [`video/FramePicker.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/video/FramePicker.kt)
+  decides which decoded frame it draws: the first (the sync frame), or for an
+  `exact` thumbnail the one nearest to the requested time.
 - [`utils/`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/utils/)
   — `CompressorUtils.kt` (bitrate / codec-capability / track helpers: `getBitrate`,
   `findTrack`, `isHevcHardwareEncoderAvailable`, `setOutputFileParameters`,
@@ -365,8 +376,9 @@ a vendored fork of the LightCompressor library:
   exactly-once terminal-callback guard.
 - **Unit tests** — [`android/src/test/kotlin/`](android/src/test/kotlin/) (JUnit,
   test-only dependency): the pure logic above — levels, output size, the stall
-  watchdog, failure text, and the terminal report (including a job cancelled before
-  it is dispatched). Run through the example app's Gradle (see Common commands).
+  watchdog, failure text, the thumbnail frame picker, and the terminal report
+  (including a job cancelled before it is dispatched). Run through the example
+  app's Gradle (see Common commands).
 - [`CompressionInterface.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/CompressionInterface.kt)
   — the threading-annotated `CompressionListener` and the `CompressionErrorType`
   enum with `toWireValue()` (the source of the `failureType` strings).
@@ -518,6 +530,13 @@ The demo app is also the only place the native pipeline runs end-to-end.
   - [`integration_test/input_variety_test.dart`](example/integration_test/input_variety_test.dart)
     — input-variety coverage: no-audio, rotated, and HEVC *input* clips (each
     derived from the sample via the plugin's own pipeline).
+  - [`integration_test/thumbnail_exact_test.dart`](example/integration_test/thumbnail_exact_test.dart)
+    — `exact` thumbnails: positions inside the first GOP, from the keyframe
+    times in the clip's `stss` / `stts` / `ctts` / `elst` (`readMp4VideoTiming`),
+    compared as decoded JPEGs — exact frames there differ from the keyframe and
+    from each other, the default near the keyframe and an exact frame at it stay
+    on it, `getVideoThumbnails` honours each request's flag; also past the end,
+    and the HDR clip (Android's `FrameGrabber` path).
   - [`integration_test/hdr_test.dart`](example/integration_test/hdr_test.dart)
     — iPhone-style HDR sources (10-bit HEVC, HLG with Dolby Vision 8.4, and PQ):
     `MediaInfo.isHdr`, compression to SDR by default (output `isHdr == false`),

@@ -722,6 +722,29 @@ void main() {
       expect(args['quality'], 80);
     });
 
+    test('getVideoThumbnail sends exact: false by default', () async {
+      thumbnailResponse = '/cache/thumb_1.jpg';
+
+      await compressor.getVideoThumbnail('/path/to/input.mp4');
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args['exact'], isFalse);
+    });
+
+    test('getVideoThumbnail forwards exact: true', () async {
+      thumbnailResponse = '/cache/thumb_1.jpg';
+
+      await compressor.getVideoThumbnail(
+        '/path/to/input.mp4',
+        positionInMs: 1200,
+        exact: true,
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args['positionInMs'], 1200);
+      expect(args['exact'], isTrue);
+    });
+
     test('getVideoThumbnail clamps quality to 0..100', () async {
       thumbnailResponse = '/cache/thumb_1.jpg';
 
@@ -1131,6 +1154,23 @@ void main() {
         expect((requests[1] as Map<dynamic, dynamic>)['quality'], 50);
       },
     );
+
+    test('getVideoThumbnails sends each request\'s own exact flag', () async {
+      thumbnailsResponse = <String>['/cache/t0.jpg', '/cache/t1.jpg'];
+
+      await compressor.getVideoThumbnails(
+        '/path/to/input.mp4',
+        const <ThumbnailRequest>[
+          ThumbnailRequest(positionInMs: 0),
+          ThumbnailRequest(positionInMs: 1000, exact: true),
+        ],
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      final requests = args['requests'] as List<dynamic>;
+      expect((requests[0] as Map<dynamic, dynamic>)['exact'], isFalse);
+      expect((requests[1] as Map<dynamic, dynamic>)['exact'], isTrue);
+    });
 
     test('getVideoThumbnails clamps quality and floors position', () async {
       thumbnailsResponse = <String>['/cache/t0.jpg'];

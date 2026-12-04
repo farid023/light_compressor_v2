@@ -384,10 +384,11 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         }
         let positionInMs = (args["positionInMs"] as? Int) ?? 0
         let quality = (args["quality"] as? Int) ?? 50
+        let exact = (args["exact"] as? Bool) ?? false
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let thumbPath = try LightCompressor.thumbnail(
-                    for: path, positionInMs: positionInMs, quality: quality)
+                    for: path, positionInMs: positionInMs, quality: quality, exact: exact)
                 DispatchQueue.main.async { result(thumbPath) }
             } catch {
                 DispatchQueue.main.async {
