@@ -148,6 +148,16 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   undershoot is kept as-is, and a failed/cancelled pass 2 discards its temp and
   keeps pass 1 — so a two-pass run can never be worse than single-pass.
   `OnSuccess.passesUsed` (1 or 2) reports what actually happened.
+- **Faststart never fails a compression.** `faststart` puts `moov` before `mdat`.
+  Apple sets `shouldOptimizeForNetworkUse` on the writer of **every** pass (either
+  can become the output). Android's `MediaMuxer` can't, so `Mp4Faststart`
+  rewrites the finished file once — after the two-pass loop, before
+  `VideoCompressor` copies it to shared storage — as `ftyp` + `moov` + the rest,
+  shifting every `stco` / `co64` entry by `moov`'s size (media streamed through
+  a buffer, a temp `<name>.faststart.mp4` renamed over the output). Any problem
+  (malformed / truncated file, no space, a shifted 32-bit `stco` entry past 4 GiB
+  — it is **not** converted to `co64`) leaves the output exactly as encoded and
+  the run still succeeds; `compressedSize` is re-read afterwards.
 - **Editing is trim + metadata-rotate, never re-render-to-rotate.** `VideoEdit`
   trims to a time range — the output PTS are **rebased to 0** and the reported
   `duration` is the trimmed length (the size solver + progress denominator use it
@@ -246,7 +256,7 @@ encodes/decodes the channel contract.
   base + `PermissionDeniedException`, `UnsupportedVideoException`,
   `VideoNotFoundException`, `MediaInfoException`, `ThumbnailException`.
 - **Option models** — [`src/video.dart`](lib/src/video.dart) (output name +
-  `videoBitrateInMbps` / `targetSizeMb` / `videoFps` / `twoPass`),
+  `videoBitrateInMbps` / `targetSizeMb` / `videoFps` / `twoPass` / `faststart`),
   [`src/audio_config.dart`](lib/src/audio_config.dart) (`AudioConfig` —
   `bitrate` / `sampleRate`), [`src/video_edit.dart`](lib/src/video_edit.dart)
   (`VideoEdit` — `trimStartMs` / `trimEndMs` / `rotationDegrees` +
@@ -266,7 +276,7 @@ encodes/decodes the channel contract.
   (`videoName`, `isMinBitrateCheckEnabled`, `saveAt`, `videoFormat`, `hdrMode`
   (`"toSdr"`/`"keep"`), `background`,
   the output-control keys `targetSizeBytes` / `videoFps` / `audioBitrate` /
-  `audioSampleRate` / `twoPass`, the nested `edit` map
+  `audioSampleRate` / `twoPass` / `faststart`, the nested `edit` map
   (`trimStartMs` / `trimEndMs` / `rotationDegrees`), the batch-only
   `maxConcurrent`, and the opt-in `debugLogging`, …) must match the keys the
   natives read via
@@ -361,12 +371,15 @@ a vendored fork of the LightCompressor library:
   storage), `NumbersUtils.kt` (dimension rounding, `alignOutputSize`),
   `CodecLevels.kt` (lowest fitting H.264 / HEVC level), `StallWatchdog.kt`
   (no-progress guard for the codec loops), `FailureMessages.kt`
-  (`describeFailure`). `TerminalReport.kt` (next to `VideoCompressor.kt`) is the
+  (`describeFailure`), `Mp4Faststart.kt` (the pure-JVM `moov`-to-front rewrite
+  behind `faststart`, called from `Compressor.compressVideo` on the final
+  output; see the invariant above). `TerminalReport.kt` (next to `VideoCompressor.kt`) is the
   exactly-once terminal-callback guard.
 - **Unit tests** — [`android/src/test/kotlin/`](android/src/test/kotlin/) (JUnit,
   test-only dependency): the pure logic above — levels, output size, the stall
-  watchdog, failure text, and the terminal report (including a job cancelled before
-  it is dispatched). Run through the example app's Gradle (see Common commands).
+  watchdog, failure text, the terminal report (including a job cancelled before
+  it is dispatched), and the faststart rewrite (synthetic MP4 layouts: `stco` /
+  `co64`, `largesize` boxes, already-faststart and malformed input). Run through the example app's Gradle (see Common commands).
 - [`CompressionInterface.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/CompressionInterface.kt)
   — the threading-annotated `CompressionListener` and the `CompressionErrorType`
   enum with `toWireValue()` (the source of the `failureType` strings).
@@ -439,6 +452,7 @@ to CocoaPods. Sources sit under `…/Sources/light_compressor_v2/`:
   `videoWriterInput.transform` — and colour, by reading through an
   `AVAssetReaderVideoCompositionOutput` driven by a `CIColorControls` filter
   (only when a colour knob is set; otherwise the cheap track output).
+  `faststart` is `shouldOptimizeForNetworkUse` on each pass's `AVAssetWriter`.
   **Batch throttling:** `compressVideo(videos:)` no longer starts every
   video at once — the per-video work moved into a nested `startVideo(...)` driven
   by an async pump on a private serial scheduler that keeps at most
@@ -510,6 +524,11 @@ The demo app is also the only place the native pipeline runs end-to-end.
     on Android and when copied — read from the `esds` box by
     `readMp4AacChannels`) and an AAC
     sample rate the encoder rejects.
+  - [`integration_test/faststart_test.dart`](example/integration_test/faststart_test.dart)
+    — `faststart`: `moov` precedes `mdat` in the output (top-level boxes read by
+    `readMp4TopLevelBoxes` / `expectFaststart`), `compressedSize` matches the
+    final file and the video still decodes — single, with audio, after a
+    two-pass run, and for every video of a batch.
   - [`integration_test/edit_test.dart`](example/integration_test/edit_test.dart)
     — the native editing: trim yields an output of ~the requested length (and
     shorter than the source), a 90° rotate swaps the displayed dims vs an
