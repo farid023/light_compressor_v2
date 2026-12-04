@@ -1,5 +1,6 @@
 package com.gurfdev.light_compressor_v2.lightcompressorlibrary
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Context.MODE_PRIVATE
@@ -164,10 +165,12 @@ object VideoCompressor : CoroutineScope by MainScope() {
                     semaphore.acquire()
                     permitAcquired = true
 
-                    val job = async { getMediaPath(context, uris[i]) }
-                    val path = job.await()
+                    val source = async { getMediaPath(context, uris[i]) }.await()
+                    val path = source.path
 
-                    if (path.startsWith(context.cacheDir.path)) {
+                    // Only a copy made here is deleted afterwards — never the
+                    // caller's source, even when it lives in the cache.
+                    if (source.isTemporaryCopy) {
                         tempSrcFile = File(path)
                     }
 
@@ -298,7 +301,17 @@ object VideoCompressor : CoroutineScope by MainScope() {
         }
     }
 
-    private fun getMediaPath(context: Context, uri: Uri): String {
+    /** A source's file path, and whether it is a temporary copy to delete when done. */
+    private class MediaPath(val path: String, val isTemporaryCopy: Boolean)
+
+    private fun getMediaPath(context: Context, uri: Uri): MediaPath {
+        // A file URI (what the plugin passes) is read in place. It used to be
+        // copied whole into the cache first, though the compressor opens the
+        // URI itself and never reads the copy — doubling the free space a
+        // compression needs, and failing a large source on a full device.
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            uri.path?.let { return MediaPath(it, isTemporaryCopy = false) }
+        }
 
         val resolver = context.contentResolver
         val projection = arrayOf(MediaStore.Video.Media.DATA)
@@ -308,7 +321,7 @@ object VideoCompressor : CoroutineScope by MainScope() {
             return if (cursor != null) {
                 val columnIndex = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATA)
                 cursor.moveToFirst()
-                cursor.getString(columnIndex)
+                MediaPath(cursor.getString(columnIndex), isTemporaryCopy = false)
 
             } else throw Exception()
 
@@ -329,7 +342,7 @@ object VideoCompressor : CoroutineScope by MainScope() {
                         )
                     }
                 }
-                return file.absolutePath
+                return MediaPath(file.absolutePath, isTemporaryCopy = true)
             }
         } finally {
             cursor?.close()
