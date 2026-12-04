@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
 import 'package:light_compressor_v2/light_compressor_v2.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
 import 'utils/file_utils.dart';

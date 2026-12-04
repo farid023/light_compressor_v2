@@ -31,6 +31,11 @@ dependencies:
   flutter:
     sdk: flutter
 
+  # Material widgets. Flutter 3.50 deprecates package:flutter/material.dart in
+  # favour of this package (needs Flutter >= 3.47). The plugin itself (lib/)
+  # does not use Material, so this is an example-only dependency.
+  material_ui: ^1.12.0
+
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
