@@ -196,6 +196,7 @@ class LightCompressor {
             ? video.targetSizeMb! * 1000 * 1000
             : null,
         'twoPass': video.twoPass,
+        'faststart': video.faststart,
         'videoHeight': video.videoHeight,
         'videoWidth': video.videoWidth,
         'videoFps': video.videoFps,
@@ -295,6 +296,10 @@ class LightCompressor {
   /// ignored without a target). See `Video.twoPass` for the trade-offs; the
   /// number of passes run per video is reported by `OnSuccess.passesUsed`.
   ///
+  /// [faststart] writes every output with its `moov` box before the media, so
+  /// it can start playing while still downloading; see `Video.faststart` for
+  /// the cost. Defaults to `false`.
+  ///
   /// [edit] applies the same native trim/rotate edits to every video; see
   /// [VideoEdit].
   ///
@@ -320,6 +325,7 @@ class LightCompressor {
     int? targetSizeMb,
     int? videoFps,
     bool twoPass = false,
+    bool faststart = false,
     bool disableAudio = false,
     bool isMinBitrateCheckEnabled = true,
     VideoFormat videoFormat = VideoFormat.h264,
@@ -371,6 +377,7 @@ class LightCompressor {
       'targetSizeBytes':
           targetSizeMb != null ? targetSizeMb * 1000 * 1000 : null,
       'twoPass': twoPass,
+      'faststart': faststart,
       'videoFps': videoFps,
       'disableAudio': disableAudio,
       'audioBitrate': audio?.bitrate,

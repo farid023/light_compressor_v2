@@ -55,6 +55,10 @@ data class Configuration(
     // Opt-in structured debug logging. Paths are reduced to base
     // names in the logs. Off by default.
     var debugLogging: Boolean = false,
+    // Faststart: once the final output is written, move its moov box in
+    // front of the media so playback can start before the file has fully
+    // downloaded (see Mp4Faststart). Best effort; off by default.
+    var faststart: Boolean = false,
 ) {
     @Deprecated("Use VideoResizer to override the output video dimensions.", ReplaceWith("Configuration(quality, isMinBitrateCheckEnabled, videoBitrateInMbps, disableAudio, resizer = if (keepOriginalResolution) null else VideoResizer.auto, videoNames)"))
     constructor(
