@@ -1440,6 +1440,75 @@ void main() {
       expect(args['twoPass'], isTrue);
     });
 
+    // --- faststart (moov before mdat) ---
+
+    test('compressVideo forwards faststart=true', () async {
+      mockedResponse = jsonEncode({'onSuccess': '/path/to/output.mp4'});
+
+      await compressor.compressVideo(
+        path: '/path/to/input.mp4',
+        videoQuality: VideoQuality.medium,
+        video: Video(videoName: 'output.mp4', faststart: true),
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+      );
+
+      final arguments = log.first.arguments as Map<dynamic, dynamic>;
+      expect(arguments['faststart'], isTrue);
+    });
+
+    test('compressVideo forwards faststart=false by default', () async {
+      mockedResponse = jsonEncode({'onSuccess': '/path/to/output.mp4'});
+
+      await compressor.compressVideo(
+        path: '/path/to/input.mp4',
+        videoQuality: VideoQuality.medium,
+        video: Video(videoName: 'output.mp4'),
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+      );
+
+      final arguments = log.first.arguments as Map<dynamic, dynamic>;
+      expect(arguments.containsKey('faststart'), isTrue);
+      expect(arguments['faststart'], isFalse);
+    });
+
+    test('compressVideos forwards faststart=true', () async {
+      batchResponse = <Map<String, dynamic>>[
+        {'onSuccess': '/out0.mp4'},
+      ];
+
+      await compressor.compressVideos(
+        paths: ['/a.mp4'],
+        videoNames: ['out0.mp4'],
+        videoQuality: VideoQuality.medium,
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+        faststart: true,
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args['faststart'], isTrue);
+    });
+
+    test('compressVideos forwards faststart=false by default', () async {
+      batchResponse = <Map<String, dynamic>>[
+        {'onSuccess': '/out0.mp4'},
+      ];
+
+      await compressor.compressVideos(
+        paths: ['/a.mp4'],
+        videoNames: ['out0.mp4'],
+        videoQuality: VideoQuality.medium,
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args.containsKey('faststart'), isTrue);
+      expect(args['faststart'], isFalse);
+    });
+
     test('compressVideo parses passesUsed from the success map', () async {
       mockedResponse = jsonEncode({
         'onSuccess': '/path/to/output.mp4',

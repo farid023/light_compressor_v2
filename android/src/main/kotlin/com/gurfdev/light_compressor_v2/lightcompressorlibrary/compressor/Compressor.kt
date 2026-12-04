@@ -20,6 +20,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUt
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.printException
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.remapDolbyVisionForDecoding
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.setOutputFileParameters
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Mp4Faststart
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.StallWatchdog
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.describeFailure
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.*
@@ -447,6 +448,21 @@ object Compressor {
                     try { pass2Fis?.close() } catch (ignored: Exception) {}
                 }
             }
+        }
+
+        // Faststart: once, on the final output (after any second pass), and
+        // before VideoCompressor hands it to shared storage. MediaMuxer writes
+        // moov last unless it fits the small space it reserves up front, so it
+        // is moved in front of the media here. Best effort: when it can't be
+        // done the output stays as written and the compression still succeeds.
+        // The size is re-read for the report.
+        if (configuration.faststart && result.success) {
+            val output = File(result.path ?: destination)
+            val outcome = Mp4Faststart.moveMoovToFront(output)
+            if (configuration.debugLogging) {
+                Log.d(DEBUG_TAG, "faststart #$index $outcome")
+            }
+            result = result.copy(size = output.length())
         }
 
         if (configuration.debugLogging) {

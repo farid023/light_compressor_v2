@@ -122,6 +122,11 @@ void main() {
         isTrue,
       );
     });
+
+    test('faststart defaults to false and can be set', () {
+      expect(Video(videoName: 'test.mp4').faststart, isFalse);
+      expect(Video(videoName: 'test.mp4', faststart: true).faststart, isTrue);
+    });
   });
 
   group('CompressionResult', () {

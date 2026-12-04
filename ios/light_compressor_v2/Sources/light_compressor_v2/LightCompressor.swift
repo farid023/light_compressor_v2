@@ -154,6 +154,10 @@ public struct LightCompressor {
             // Opt-in structured debug logging (paths reduced to base
             // names). Off by default.
             public let debugLogging: Bool
+            // Write the moov box before the media (AVAssetWriter's
+            // shouldOptimizeForNetworkUse), so playback can start before the
+            // file has fully downloaded. Off by default.
+            public let faststart: Bool
 
             public init(
                 quality: VideoQuality = .medium,
@@ -176,7 +180,8 @@ public struct LightCompressor {
                 contrast: Double? = nil,
                 saturation: Double? = nil,
                 maxConcurrent: Int? = nil,
-                debugLogging: Bool = false
+                debugLogging: Bool = false,
+                faststart: Bool = false
             ) {
                 self.quality = quality
                 self.isMinBitrateCheckEnabled = isMinBitrateCheckEnabled
@@ -199,6 +204,7 @@ public struct LightCompressor {
                 self.saturation = saturation
                 self.maxConcurrent = maxConcurrent
                 self.debugLogging = debugLogging
+                self.faststart = faststart
             }
         }
 
@@ -860,6 +866,9 @@ public struct LightCompressor {
             onPassComplete(.failure(CompressionError(title: "Failed to create video writer")))
             return
         }
+        // Faststart: every pass sets it, since either pass can become the
+        // output. The writer moves moov in front of the media when it finishes.
+        videoWriter.shouldOptimizeForNetworkUse = configuration.faststart
         videoWriter.add(videoWriterInput)
 
         // Video reader. The output is 8-bit unless HDR is kept, so an HDR

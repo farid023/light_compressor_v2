@@ -292,6 +292,26 @@ On iOS/macOS, re-encoded audio with more than two channels (e.g. 5.1) is
 Android keeps every channel. The passthrough copy (no `AudioConfig`, AAC source)
 keeps every channel on every platform.
 
+### Streaming-friendly output (faststart)
+
+An MP4 keeps its index (the `moov` box) either before or after the media. Both
+`MediaMuxer` and `AVAssetWriter` put it **after** by default, so a player streaming
+the file over HTTP has to fetch its end — or all of it — before it can start. Set
+`faststart: true` (on `Video`, or as a flat parameter on `compressVideos`) to put
+`moov` first, for videos you upload and stream:
+
+```dart
+video: Video(videoName: 'upload.mp4', faststart: true),
+```
+
+iOS/macOS have `AVAssetWriter` write it that way. On Android, where `MediaMuxer`
+can't, the plugin rewrites the finished file once (after a two-pass run, before the
+copy to shared storage): a sequential copy that takes a moment on a large output and
+needs as much free space again while it runs. The Android rewrite is best effort — if
+it can't be done (no space, an unexpected file layout), the output stays exactly as
+encoded and the compression still succeeds. Either way `OnSuccess.compressedSize` is
+the final file's size. Off by default.
+
 ### Trim, rotate, and adjust colour
 
 Pass an optional `VideoEdit` as `edit:` to trim to a time range, rotate by a
@@ -436,6 +456,10 @@ try {
 - **~4 GB MP4 output ceiling (Android).** `MediaMuxer`'s MP4 writer uses 32-bit box
   offsets, so an output approaching 4 GB may fail or truncate. Pass `targetSizeMb` to
   keep very large/long sources well under that.
+- **Faststart rewrite (Android).** With `faststart: true`, Android copies the finished
+  output once to move its `moov` box to the front, through a fixed buffer (only `moov`
+  itself is held in memory) — so it needs free space for a second copy while it runs.
+  An output whose shifted 32-bit chunk offsets would pass 4 GB is left as it is.
 - **iOS/macOS** stream through `AVAssetReader` / `AVAssetWriter`, so they don't buffer
   the whole track; the 4 GB note is Android-specific.
 
@@ -521,6 +545,7 @@ try {
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the preset). |
 | `targetSizeMb` | `int?` | | `null` | Compress toward this maximum output size in MB. Mutually exclusive with `videoBitrateInMbps`. See [`Video.targetSizeMb`](#video). |
 | `videoFps` | `int?` | | `null` | Downsample the output frame rate (downsample-only). |
+| `faststart` | `bool` | | `false` | Write every output with its `moov` box before the media, so it can play while still downloading. See [`Video.faststart`](#video). |
 | `disableAudio` | `bool` | | `false` | Strip the audio track from every output. |
 | `isMinBitrateCheckEnabled` | `bool` | | `true` | Skip compression when source bitrate is below 2 Mbps. |
 | `videoFormat` | `VideoFormat` | | `h264` | Output codec for every video: `h264` or `h265` (HEVC). See [`VideoFormat`](#videoformat). |
@@ -556,6 +581,7 @@ Predicts the output **without transcoding**. The parameters mirror the ones on `
 | `videoWidth` | `int?` | | `null` | Custom width in pixels. Must be set with `videoHeight`. |
 | `targetSizeMb` | `int?` | | `null` | Target maximum output size in MB. The compressor solves for the video bitrate (clamped to a 2 Mbps floor and the source bitrate). Mutually exclusive with `videoBitrateInMbps`; must be `> 0`. Whether it was achievable is reported by [`OnSuccess.targetSizeMet`](#result-types). Single-pass and approximate. |
 | `videoFps` | `int?` | | `null` | Target output frame rate. Downsample-only — a value at or above the source rate leaves it unchanged (frames are never duplicated). Must be `> 0`. |
+| `faststart` | `bool` | | `false` | Put the `moov` box before the media so the output can start playing while it downloads. Android rewrites the finished file once (best effort: on failure the output is kept as encoded). See [faststart](#streaming-friendly-output-faststart). |
 
 ### `VideoEdit`
 
