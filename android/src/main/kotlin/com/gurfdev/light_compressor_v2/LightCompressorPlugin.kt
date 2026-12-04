@@ -45,6 +45,9 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         const val CHANNEL = "light_compressor"
         const val STREAM  = "compression/stream"
         const val BATCH_STREAM = "compression/batch-stream"
+
+        // The UNSUPPORTED_VIDEO message for a file without a video track.
+        private const val NO_VIDEO_TRACK_MESSAGE = "The video has no readable video track."
     }
 
     private lateinit var channel: MethodChannel
@@ -645,6 +648,10 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     return@Thread
                 }
                 retriever.setDataSource(file.absolutePath)
+                if (!hasVideoTrack(retriever)) {
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
+                    return@Thread
+                }
                 val frameRate =
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
@@ -707,6 +714,10 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     return@Thread
                 }
                 retriever.setDataSource(file.absolutePath)
+                if (!hasVideoTrack(retriever)) {
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
+                    return@Thread
+                }
                 val bitmap: Bitmap? =
                     frameAt(retriever, file.absolutePath, positionInMs * 1000L, exact)
                 if (bitmap == null) {
@@ -746,6 +757,10 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     return@Thread
                 }
                 retriever.setDataSource(file.absolutePath)
+                if (!hasVideoTrack(retriever)) {
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
+                    return@Thread
+                }
                 val paths = ArrayList<String>(requests.size)
                 for ((i, req) in requests.withIndex()) {
                     val positionInMs =
@@ -811,7 +826,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 val srcHeight =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toDoubleOrNull()
                 if (srcWidth == null || srcHeight == null || srcWidth <= 0 || srcHeight <= 0) {
-                    postError(result, "UNSUPPORTED_VIDEO", "The video has no readable video track.")
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
                     return@Thread
                 }
                 val rotation =
@@ -897,6 +912,19 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         } catch (e: Exception) {
             null
         } ?: FrameGrabber.frameAt(path, positionUs, exact)
+
+    /**
+     * Whether the retriever sees a video track: it reports a video track's
+     * dimensions whenever it has one, so their absence means the file is audio
+     * only or its video codec isn't one the platform reads.
+     */
+    private fun hasVideoTrack(retriever: MediaMetadataRetriever): Boolean {
+        val width =
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+        val height =
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+        return width != null && height != null && width > 0 && height > 0
+    }
 
     /** Whether the video track is HDR (HLG / PQ, or Dolby Vision); null if unreadable. */
     private fun readIsHdr(path: String): Boolean? {

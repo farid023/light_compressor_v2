@@ -21,6 +21,17 @@ const String kNoAudioClipSkipReason =
     'Add a real clip WITH an audio track at example/$kAudioSampleAssetKey to '
     'run this test.';
 
+/// Pubspec-relative key of a one-second .mp4 with an AAC audio track and no
+/// video track at all. Regenerate from sample_audio.mp4 with
+/// `tools/make_audio_only.swift`.
+const String kAudioOnlySampleAssetKey =
+    'integration_test/assets/sample_audio_only.mp4';
+
+/// Reason shown when the audio-only file is missing and a test skips.
+const String kNoAudioOnlyClipSkipReason =
+    'Add the audio-only file at example/$kAudioOnlySampleAssetKey to run this '
+    'test.';
+
 /// Pubspec-relative key of a short .mov whose audio is 16-bit PCM, as many
 /// cameras and screen recorders write it. PCM cannot be muxed into the .mp4
 /// output as-is. Regenerate with `tools/make_pcm_mov.swift`.
@@ -95,6 +106,10 @@ Future<String?> prepareSampleSource() =>
 /// Same as [prepareSampleSource] for the clip that carries an audio track.
 Future<String?> prepareAudioSampleSource() =>
     _prepareAsset(kAudioSampleAssetKey, 'source_audio.mp4');
+
+/// Same as [prepareSampleSource] for the audio-only file (no video track).
+Future<String?> prepareAudioOnlySource() =>
+    _prepareAsset(kAudioOnlySampleAssetKey, 'source_audio_only.mp4');
 
 /// Same as [prepareSampleSource] for the clip whose audio is PCM.
 Future<String?> preparePcmAudioSource() =>

@@ -745,6 +745,36 @@ void main() {
       expect(args['exact'], isTrue);
     });
 
+    test(
+      'getVideoThumbnail maps UNSUPPORTED_VIDEO to UnsupportedVideoException',
+      () async {
+        platformError = PlatformException(
+          code: 'UNSUPPORTED_VIDEO',
+          message: 'The video has no readable video track.',
+        );
+
+        expect(
+          () => compressor.getVideoThumbnail('/path/to/input.mp4'),
+          throwsA(isA<UnsupportedVideoException>()),
+        );
+      },
+    );
+
+    test(
+      'getMediaInfo maps UNSUPPORTED_VIDEO to UnsupportedVideoException',
+      () async {
+        platformError = PlatformException(
+          code: 'UNSUPPORTED_VIDEO',
+          message: 'The video has no readable video track.',
+        );
+
+        expect(
+          () => compressor.getMediaInfo('/path/to/input.mp4'),
+          throwsA(isA<UnsupportedVideoException>()),
+        );
+      },
+    );
+
     test('getVideoThumbnail clamps quality to 0..100', () async {
       thumbnailResponse = '/cache/thumb_1.jpg';
 
@@ -1171,6 +1201,24 @@ void main() {
       expect((requests[0] as Map<dynamic, dynamic>)['exact'], isFalse);
       expect((requests[1] as Map<dynamic, dynamic>)['exact'], isTrue);
     });
+
+    test(
+      'getVideoThumbnails maps UNSUPPORTED_VIDEO to UnsupportedVideoException',
+      () async {
+        platformError = PlatformException(
+          code: 'UNSUPPORTED_VIDEO',
+          message: 'The video has no readable video track.',
+        );
+
+        expect(
+          () => compressor.getVideoThumbnails(
+            '/path/to/input.mp4',
+            const <ThumbnailRequest>[ThumbnailRequest(positionInMs: 0)],
+          ),
+          throwsA(isA<UnsupportedVideoException>()),
+        );
+      },
+    );
 
     test('getVideoThumbnails clamps quality and floors position', () async {
       thumbnailsResponse = <String>['/cache/t0.jpg'];

@@ -4,6 +4,10 @@
 // variant is then compressed again to prove the engine handles that input
 // shape (the existing suites only ever feed it the plain sample).
 //
+// It also feeds every entry point a file with no video track at all (an
+// audio-only .mp4 fixture, made by tools/make_audio_only.swift), which each
+// must report as an UnsupportedVideoException on every platform.
+//
 // VFR (variable-frame-rate) input is intentionally NOT covered: there is no
 // ffmpeg-free way to synthesize a VFR asset, and ffmpeg is forbidden here.
 //
@@ -23,9 +27,11 @@ void main() {
 
   final LightCompressor compressor = LightCompressor();
   String? source;
+  String? audioOnlySource;
 
   setUpAll(() async {
     source = await prepareSampleSource();
+    audioOnlySource = await prepareAudioOnlySource();
   });
 
   // Compresses [path] and asserts success, returning the OnSuccess.
@@ -140,6 +146,86 @@ void main() {
         'lc_it_hevc_out',
       );
       await expectReadableVideo(compressor, out.destinationPath);
+    });
+  });
+
+  group('a file without a video track (real device)', () {
+    testWidgets('media info, thumbnails and the estimate are unsupported', (
+      WidgetTester tester,
+    ) async {
+      if (audioOnlySource == null) {
+        return markTestSkipped(kNoAudioOnlyClipSkipReason);
+      }
+
+      await expectLater(
+        compressor.getMediaInfo(audioOnlySource!),
+        throwsA(isA<UnsupportedVideoException>()),
+      );
+      await expectLater(
+        compressor.getVideoThumbnail(audioOnlySource!),
+        throwsA(isA<UnsupportedVideoException>()),
+      );
+      await expectLater(
+        compressor.getVideoThumbnail(audioOnlySource!, exact: true),
+        throwsA(isA<UnsupportedVideoException>()),
+      );
+      await expectLater(
+        compressor.getVideoThumbnails(
+          audioOnlySource!,
+          const <ThumbnailRequest>[ThumbnailRequest(positionInMs: 0)],
+        ),
+        throwsA(isA<UnsupportedVideoException>()),
+      );
+      await expectLater(
+        compressor.getCompressionEstimate(
+          audioOnlySource!,
+          videoQuality: VideoQuality.medium,
+        ),
+        throwsA(isA<UnsupportedVideoException>()),
+      );
+    });
+
+    testWidgets('compressing it is unsupported', (WidgetTester tester) async {
+      if (audioOnlySource == null) {
+        return markTestSkipped(kNoAudioOnlyClipSkipReason);
+      }
+
+      // With the min-bitrate check on (the default) too: the missing track
+      // is reported, not the audio's low bitrate.
+      for (final bool minBitrateCheck in <bool>[true, false]) {
+        await expectLater(
+          compressor.compressVideo(
+            path: audioOnlySource!,
+            videoQuality: VideoQuality.medium,
+            isMinBitrateCheckEnabled: minBitrateCheck,
+            video: Video(videoName: 'lc_it_audio_only_$minBitrateCheck'),
+            android: AndroidConfig(isSharedStorage: false),
+            ios: IOSConfig(saveInGallery: false),
+          ),
+          throwsA(isA<UnsupportedVideoException>()),
+          reason: 'isMinBitrateCheckEnabled: $minBitrateCheck',
+        );
+      }
+    });
+
+    testWidgets('its batch slot fails as unsupported', (
+      WidgetTester tester,
+    ) async {
+      if (audioOnlySource == null) {
+        return markTestSkipped(kNoAudioOnlyClipSkipReason);
+      }
+
+      final List<Result> results = await compressor.compressVideos(
+        paths: <String>[audioOnlySource!],
+        videoNames: <String>['lc_it_audio_only_batch'],
+        videoQuality: VideoQuality.medium,
+        android: AndroidConfig(isSharedStorage: false),
+        ios: IOSConfig(saveInGallery: false),
+      );
+      expect(results, hasLength(1));
+      expect(results.single, isA<OnFailure>());
+      expect((results.single as OnFailure).failureType,
+          CompressionFailureType.unsupported);
     });
   });
 }

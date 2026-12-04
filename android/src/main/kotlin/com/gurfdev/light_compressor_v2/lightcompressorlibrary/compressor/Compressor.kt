@@ -62,6 +62,8 @@ object Compressor {
     private fun redact(path: String?): String =
         path?.substringAfterLast('/') ?: "?"
 
+    private const val NO_VIDEO_TRACK = "No video track found in the source file."
+
     private const val INVALID_BITRATE =
         "The provided bitrate is smaller than what is needed for compression " +
                 "try to set isMinBitRateEnabled to false"
@@ -148,6 +150,19 @@ object Compressor {
         // spill file on every exit path (success, failure, cancel, exception).
         var audioSpillFile: File? = null
         try {
+
+        // A file without a video track the extractor reads (audio only, or a
+        // video codec it doesn't know) is unsupported. Checked first, so the
+        // min-bitrate check below doesn't judge the audio's bitrate instead.
+        if (findTrack(extractor, isVideo = true) < 0) {
+            try { extractor.release() } catch (ignored: Exception) {}
+            return@withContext Result(
+                index,
+                success = false,
+                failureMessage = NO_VIDEO_TRACK,
+                errorType = CompressionErrorType.UNSUPPORTED,
+            )
+        }
 
         val height: Double = prepareVideoHeight(mediaMetadataRetriever)
 
@@ -544,7 +559,7 @@ object Compressor {
                     return Result(
                         id,
                         success = false,
-                        failureMessage = "No video track found in the source file.",
+                        failureMessage = NO_VIDEO_TRACK,
                         errorType = CompressionErrorType.UNSUPPORTED,
                     )
                 }

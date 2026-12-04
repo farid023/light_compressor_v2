@@ -133,6 +133,15 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   throttles *starts*, it must never *skip* a video (Apple keeps starting queued
   videos even after a cancel, so each one still reports). Don't let throttling
   break the "same order / every slot replies" guarantee above.
+- **No video track is `UNSUPPORTED_VIDEO` everywhere.** A file without a video
+  track the platform reads (audio only, or a codec its extractor skips, like
+  the RealVideo .mkv) fails as unsupported from every entry point on every
+  platform: `getMediaInfo` / the thumbnails / `getCompressionEstimate` with the
+  `UNSUPPORTED_VIDEO` code (Android: the retriever reports no video dimensions;
+  Apple: `MediaError.unreadable`, or `.unsupported` from the Matroska copy), and
+  compression with `failureType: unsupported`. Android's `Compressor` checks
+  the track **before** the min-bitrate check, which would otherwise judge the
+  audio's bitrate and return an unclassified `OnFailure`.
 - **Thumbnails are keyframes unless `exact`.** The default stays fast: Android
   `OPTION_CLOSEST_SYNC` (and `FrameGrabber`'s first frame after the seek),
   Apple a ±1 s tolerance. `exact` asks for the frame nearest to the time:
@@ -529,7 +538,10 @@ The demo app is also the only place the native pipeline runs end-to-end.
     output toward grayscale (decoded via `dart:ui`).
   - [`integration_test/input_variety_test.dart`](example/integration_test/input_variety_test.dart)
     — input-variety coverage: no-audio, rotated, and HEVC *input* clips (each
-    derived from the sample via the plugin's own pipeline).
+    derived from the sample via the plugin's own pipeline), and an audio-only
+    file (`sample_audio_only.mp4`): media info, thumbnails, the estimate,
+    compression (with the min-bitrate check on and off) and a batch slot all
+    report it as unsupported.
   - [`integration_test/thumbnail_exact_test.dart`](example/integration_test/thumbnail_exact_test.dart)
     — `exact` thumbnails: positions inside the first GOP, from the keyframe
     times in the clip's `stss` / `stts` / `ctts` / `elst` (`readMp4VideoTiming`),
@@ -547,7 +559,8 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — Matroska input: media info, thumbnails (also two calls at once on the same
     file), the estimate, compression of H.264 and HDR HEVC clips (incl. keeping
     HLG and PQ with HDR10 metadata, and a clip without audio), a batch mixing
-    .mkv and .mp4, and an unsupported codec.
+    .mkv and .mp4, and an unsupported codec (`UnsupportedVideoException` from
+    media info, a thumbnail, the estimate and compression on every platform).
   - [`integration_test/output_format_test.dart`](example/integration_test/output_format_test.dart)
     — the output's shape: a 1080p source kept at its resolution stays 1920×1080,
     a scaled preset keeps the aspect ratio, and the declared codec level (read from
@@ -568,7 +581,8 @@ The demo app is also the only place the native pipeline runs end-to-end.
     cleanly when it is absent or still the committed placeholder** (anything under
     ~5 KB is treated as the placeholder). The clip is excluded from the published
     package — see `.pubignore`. `sample.mp4` is video-only; the other fixtures
-    carry what it lacks — `sample_audio.mp4` (AAC), `sample_pcm.mov` (PCM audio),
+    carry what it lacks — `sample_audio.mp4` (AAC), `sample_audio_only.mp4`
+    (one second of that AAC with no video track), `sample_pcm.mov` (PCM audio),
     `sample_hdr.mp4` (HLG + Dolby Vision 8.4), `sample_hdr_pq.mp4` (PQ /
     HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC) and
     the Matroska clips `sample_h264.mkv`, `sample_hevc_hdr.mkv`,

@@ -312,7 +312,8 @@ public struct LightCompressor {
     ///   - quality: JPEG quality from 0 (smallest) to 100 (best).
     ///   - exact: capture the frame at [positionInMs] instead of a nearby
     ///     keyframe (slower: it decodes from the previous keyframe).
-    /// - Throws: [MediaError.notFound] or [MediaError.thumbnailFailed].
+    /// - Throws: [MediaError.notFound], [MediaError.unreadable] (no video
+    ///   track) or [MediaError.thumbnailFailed].
     public static func thumbnail(
         for path: String, positionInMs: Int, quality: Int, exact: Bool = false
     ) throws -> String {
@@ -320,6 +321,9 @@ public struct LightCompressor {
             throw MediaError.notFound
         }
         let asset = AVURLAsset(url: try openableURL(path))
+        guard !asset.tracks(withMediaType: .video).isEmpty else {
+            throw MediaError.unreadable
+        }
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -349,12 +353,16 @@ public struct LightCompressor {
     /// their file paths in the same order as [requests]. Each request is a map
     /// with `"positionInMs"`, `"quality"` and `"exact"`.
     ///
-    /// - Throws: [MediaError.notFound] or [MediaError.thumbnailFailed].
+    /// - Throws: [MediaError.notFound], [MediaError.unreadable] (no video
+    ///   track) or [MediaError.thumbnailFailed].
     static func thumbnails(for path: String, requests: [[String: Any]]) throws -> [String] {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
         let asset = AVURLAsset(url: try openableURL(path))
+        guard !asset.tracks(withMediaType: .video).isEmpty else {
+            throw MediaError.unreadable
+        }
         let durationSeconds = CMTimeGetSeconds(asset.duration)
 
         let generator = AVAssetImageGenerator(asset: asset)

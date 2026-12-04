@@ -499,7 +499,9 @@ class LightCompressor {
   /// video located at [path].
   ///
   /// Throws a [VideoNotFoundException] if the file does not exist,
-  /// a [PermissionDeniedException] if it cannot be accessed, or a
+  /// a [PermissionDeniedException] if it cannot be accessed, an
+  /// [UnsupportedVideoException] if it has no readable video track (e.g. an
+  /// audio-only file, or a video codec the platform cannot read), or a
   /// [MediaInfoException] if the metadata could not be read.
   Future<MediaInfo> getMediaInfo(String path) async {
     try {
@@ -536,8 +538,10 @@ class LightCompressor {
   /// generated files when they are no longer needed.
   ///
   /// Throws a [VideoNotFoundException] if the file does not exist,
-  /// a [PermissionDeniedException] if it cannot be accessed, or a
-  /// [ThumbnailException] if the frame could not be extracted.
+  /// a [PermissionDeniedException] if it cannot be accessed, an
+  /// [UnsupportedVideoException] if it has no readable video track (e.g. an
+  /// audio-only file), or a [ThumbnailException] if the frame could not be
+  /// extracted.
   Future<String> getVideoThumbnail(
     String path, {
     int positionInMs = 0,
@@ -578,8 +582,10 @@ class LightCompressor {
   /// generated files when they are no longer needed.
   ///
   /// Throws a [VideoNotFoundException] if the file does not exist,
-  /// a [PermissionDeniedException] if it cannot be accessed, or a
-  /// [ThumbnailException] if no frames could be extracted.
+  /// a [PermissionDeniedException] if it cannot be accessed, an
+  /// [UnsupportedVideoException] if it has no readable video track (e.g. an
+  /// audio-only file), or a [ThumbnailException] if no frames could be
+  /// extracted.
   Future<List<String>> getVideoThumbnails(
     String path,
     List<ThumbnailRequest> requests,

@@ -410,6 +410,12 @@ Pass `exact: true` (on `getVideoThumbnail`, or per `ThumbnailRequest`) for the
 frame at — or nearest to — the requested time. That decodes forward from the
 previous keyframe, so it is slower, the more so the further the keyframe is.
 
+A file without a video track the platform can read — an audio-only file, or a
+Matroska file whose video codec isn't supported — throws
+`UnsupportedVideoException` from `getMediaInfo`, the thumbnail methods,
+`getCompressionEstimate` and `compressVideo` on every platform (an `OnFailure`
+with `failureType: unsupported` in a batch).
+
 ### Running-state and cache
 
 ```dart
@@ -698,7 +704,7 @@ All extend `LightCompressorException` (catch the base type to handle any):
 | Exception | Thrown when |
 |-----------|-------------|
 | `PermissionDeniedException` | Missing read/write permission. |
-| `UnsupportedVideoException` | Unsupported format/codec or missing track. |
+| `UnsupportedVideoException` | Unsupported format/codec or missing track (e.g. an audio-only file). |
 | `VideoNotFoundException` | The source video was not found. |
 | `MediaInfoException` | Metadata could not be read (`getMediaInfo`). |
 | `ThumbnailException` | A frame could not be extracted (`getVideoThumbnail` / `getVideoThumbnails`). |
