@@ -742,6 +742,8 @@ Contributions are welcome:
 1. Fork [github.com/Farid023/light_compressor_v2](https://github.com/Farid023/light_compressor_v2).
 2. Create a feature branch: `git checkout -b feature/my-feature`.
 3. Make your changes and run the example app to verify (`cd example && flutter run`).
+   The example app needs Flutter 3.47+ (it uses `package:material_ui`); the plugin
+   itself supports Flutter 3.24+.
 4. Open a pull request with a clear description.
 
 Please report bugs via [GitHub Issues](https://github.com/Farid023/light_compressor_v2/issues),

@@ -3,6 +3,12 @@ analyzer:
     - lib/basic_api/**
     - lib/generated/**
     - test/**
+    # Build output and the native plugin code hold no Dart sources. Since
+    # Flutter 3.50, `flutter pub get` adds these excludes when any is missing.
+    - build/**
+    - android/**
+    - ios/**
+    - macos/**
 
   strong-mode:
     implicit-dynamic: false
