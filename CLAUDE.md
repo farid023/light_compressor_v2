@@ -111,11 +111,36 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   encoder's own alignment (`alignOutputSize`, at least even) and falls back to
   multiples of 16 only when the encoder rejects that size; Apple's presets use one
   scale for both sides and round to even. (Rounding to 16 turned 1080 into 1088.)
+- **…and fits the encoder at the output's frame rate (Android).** When the encoder
+  can't run the aligned size at the encoded rate (`encodedFrameRate`: the source's,
+  or a lower `videoFps`) per `VideoCapabilities.areSizeAndRateSupported` — 4K60 on
+  a 4K30 encoder — `fitOutputSize` steps it down in 5% steps, one scale for both
+  sides, re-aligned, to half the target at most; if even half fails the aligned
+  target is kept (the encoder may still cope). The estimate uses the same
+  `encoderOutputSize` (with the requested codec and the source's rate), so its
+  size matches. Apple has no per-rate limits to query; VideoToolbox picks the level.
 - **The declared codec level is the lowest that fits** the output's size, frame
   rate and bitrate (`CodecLevels.kt`, H.264 Table A-1 / HEVC Table A.8), taken from
   the encoder that actually runs (`CompressorUtils.defaultEncoderCapabilities`) —
-  never the highest any encoder advertises. Some encoders still pick their own
-  (the Mi 8's HEVC encoder always writes 5.0).
+  never the highest any encoder advertises — for the final (stepped-down) size and
+  the encoded rate (a lower `videoFps`, not the source's). Some encoders still pick
+  their own (the Mi 8's HEVC encoder always writes 5.0).
+- **Free space fails fast, but only when clearly short.** Before pass 1 each video
+  compares the free space where its output goes with an estimate of what it
+  writes: bitrate × duration × 1.02 (the estimate's math) for video + audio, plus
+  the temporaries that coexist with it — Android's AAC spill (with `audioBitrate`)
+  and, for shared storage, the MediaStore copy when it lands on the same volume
+  (`StorageConfiguration.copyDirectory`, `onSameVolume`). It fails only below 90%
+  of that need (`FreeSpace.kt` / `FreeSpace` in `LightCompressor.swift`), as an
+  `unknown` `OnFailure` whose text ("Not enough free storage space: needs about X
+  MB, Y MB available.") avoids the words `_exceptionFor` throws on; an unreadable
+  free space never fails. It returns before encoding through the normal terminal
+  path, so reply-once and one-reply-per-slot hold. Two-pass skips pass 2 (keeps
+  pass 1) when its temp can't fit, rather than failing up front. Apple's Matroska
+  copy is checked on its own (its frames' bytes) and fails as `MatroskaError.noSpace`
+  — `unknown` for compression, the calling method's own code for the introspection
+  methods. Don't add a `failureType` for it: a new enum value breaks exhaustive
+  switches in apps.
 - **Failure text can change how Dart reports it.** `_exceptionFor` classifies an
   `unknown` failure by words in its message (`codec`, `format`, `track`,
   `permission`, `not found`, …) and *throws* instead of returning `OnFailure`. Keep
@@ -340,7 +365,10 @@ a vendored fork of the LightCompressor library:
   timed out". `cancel()` flips `isRunning = false` and cancels all jobs.
   `classifyThrowable` maps `SecurityException`→`PERMISSION`,
   `FileNotFoundException`→`NOT_FOUND`, else `UNKNOWN`. Also defines the
-  `VideoQuality` and `VideoFormat` enums.
+  `VideoQuality` and `VideoFormat` enums. `getMediaPath` reads a file URI (what
+  the plugin passes) in place; only a content URI is copied into the cache, and
+  only that copy is deleted afterwards — never a caller's source, even one that
+  lives in the cache (file_picker's picks do).
 - [`compressor/Compressor.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/compressor/Compressor.kt)
   — the actual decode→GL→encode→`MediaMuxer` pipeline; the `@Volatile isRunning`
   flag lives here. Also home to the target-size bitrate solver
@@ -393,15 +421,18 @@ a vendored fork of the LightCompressor library:
   (no-progress guard for the codec loops), `FailureMessages.kt`
   (`describeFailure`), `Mp4Faststart.kt` (the pure-JVM `moov`-to-front rewrite
   behind `faststart`, called from `Compressor.compressVideo` on the final
-  output; see the invariant above). `TerminalReport.kt` (next to `VideoCompressor.kt`) is the
-  exactly-once terminal-callback guard.
+  output; see the invariant above), `FreeSpace.kt` (the free-space
+  need/decision/message and the volume grouping, plus the `StatFs` read).
+  `NumbersUtils.kt` also has `encodedFrameRate` and `fitOutputSize` (the
+  frame-rate step-down). `TerminalReport.kt` (next to `VideoCompressor.kt`) is
+  the exactly-once terminal-callback guard.
 - **Unit tests** — [`android/src/test/kotlin/`](android/src/test/kotlin/) (JUnit,
   test-only dependency): the pure logic above — levels, output size, the stall
   watchdog, failure text, the thumbnail frame picker, the terminal report
-  (including a job cancelled before it is dispatched), and the faststart rewrite
+  (including a job cancelled before it is dispatched), the faststart rewrite
   (synthetic MP4 layouts: `stco` / `co64`, `largesize` boxes, already-faststart
-  and malformed input). Run through the example app's Gradle (see Common
-  commands).
+  and malformed input), the frame-rate step-down and the free-space decision.
+  Run through the example app's Gradle (see Common commands).
 - [`CompressionInterface.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/CompressionInterface.kt)
   — the threading-annotated `CompressionListener` and the `CompressionErrorType`
   enum with `toWireValue()` (the source of the `failureType` strings).
@@ -462,13 +493,15 @@ to CocoaPods. Sources sit under `…/Sources/light_compressor_v2/`:
   `AVAssetReader` → `AVAssetWriter` (created with `fileType: .mp4` so the
   container matches the `.mp4` name), quality→bitrate math, HEVC selection with
   silent H.264 fallback, progress + completion callbacks, the typed `MediaError`,
-  the static `mediaInfo` / `thumbnail` / `clearCache` helpers, and the
-  `estimate(...)` behind `getCompressionEstimate`. The `cancel` flag rides on the
-  returned `Compression` handle. It also has the target-size solver, frame-dropping
-  for `videoFps`, the AAC audio re-encode, and the two-pass corrective loop — the
-  transcode body is factored into a re-callable `encodePass(...)` (each pass streams
-  0..<100, so the terminal signal is the result, never a mid-stream 100) driven from
-  the pass-1 completion. Native editing: trim — each reader's `timeRange` + a
+  the static `mediaInfo` / `thumbnail` / `clearCache` helpers, the
+  `estimate(...)` behind `getCompressionEstimate`, and the `FreeSpace` helpers
+  (the free-space need/decision/message, shared with the Matroska copy). The
+  `cancel` flag rides on the returned `Compression` handle. It also has the
+  target-size solver, frame-dropping for `videoFps`, the AAC audio re-encode, and
+  the two-pass corrective loop — the transcode body is factored into a re-callable
+  `encodePass(...)` (each pass streams 0..<100, so the terminal signal is the
+  result, never a mid-stream 100) driven from the pass-1 completion. Native
+  editing: trim — each reader's `timeRange` + a
   `startSession(atSourceTime:)` at the range start (output rebased to 0; reported
   duration = trimmed) — rotate, by composing the quarter-turn onto
   `videoWriterInput.transform` — and colour, by reading through an
@@ -588,6 +621,11 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — the output's shape: a 1080p source kept at its resolution stays 1920×1080,
     a scaled preset keeps the aspect ratio, and the declared codec level (read from
     `avcC` / `hvcC`) fits 1080p.
+  - [`integration_test/preflight_checks_test.dart`](example/integration_test/preflight_checks_test.dart)
+    — the checks before writing: an output that clearly can't fit fails at once as
+    an `OnFailure` (alone and in a batch; iOS/macOS only — Android caps the bitrate
+    it would take to need more space than a device has), and the estimate's output
+    size equals the real output's (H.264/H.265, auto resize and original size).
   - [`integration_test/background_test.dart`](example/integration_test/background_test.dart)
     — `BackgroundConfig`: a background compression that fails at once (and
     one right after a successful run) must not crash the app — on Android
