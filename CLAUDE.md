@@ -74,7 +74,8 @@ plugin:
   `Encodable.toJson`) that Dart `jsonDecode`s.
 - `startBatchCompression` returns a **`List` of maps directly** (no JSON string).
 - `getMediaInfo` returns a map (incl. a bool `isHdr`: HLG/PQ transfer or Dolby
-  Vision); `getVideoThumbnail` returns a path string. Both
+  Vision); `getVideoThumbnail` returns a path string (its args carry a bool
+  `exact`; each `getVideoThumbnails` request map carries its own). Both
   report errors as a `PlatformException` (`result.error(code, …)`) with codes
   `VIDEO_NOT_FOUND` / `PERMISSION_DENIED` / `UNSUPPORTED_VIDEO` /
   `MEDIA_INFO_FAILED` / `THUMBNAIL_FAILED`.
@@ -132,6 +133,20 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   throttles *starts*, it must never *skip* a video (Apple keeps starting queued
   videos even after a cancel, so each one still reports). Don't let throttling
   break the "same order / every slot replies" guarantee above.
+- **No video track is `UNSUPPORTED_VIDEO` everywhere.** A file without a video
+  track the platform reads (audio only, or a codec its extractor skips, like
+  the RealVideo .mkv) fails as unsupported from every entry point on every
+  platform: `getMediaInfo` / the thumbnails / `getCompressionEstimate` with the
+  `UNSUPPORTED_VIDEO` code (Android: the retriever reports no video dimensions;
+  Apple: `MediaError.unreadable`, or `.unsupported` from the Matroska copy), and
+  compression with `failureType: unsupported`. Android's `Compressor` checks
+  the track **before** the min-bitrate check, which would otherwise judge the
+  audio's bitrate and return an unclassified `OnFailure`.
+- **Thumbnails are keyframes unless `exact`.** The default stays fast: Android
+  `OPTION_CLOSEST_SYNC` (and `FrameGrabber`'s first frame after the seek),
+  Apple a ±1 s tolerance. `exact` asks for the frame nearest to the time:
+  `OPTION_CLOSEST`, `FrameGrabber` decoding forward to it (`FramePicker`), and
+  a zero tolerance on Apple (the frame shown at that time).
 - **HEVC fallback is silent.** `videoFormat: h265` falls back to H.264 when the
   device has no hardware HEVC encoder; the caller learns the truth only from
   `OnSuccess.usedFormat`. Never *fail* just because HEVC is unavailable.
@@ -278,7 +293,9 @@ encodes/decodes the channel contract.
   the output-control keys `targetSizeBytes` / `videoFps` / `audioBitrate` /
   `audioSampleRate` / `twoPass` / `faststart`, the nested `edit` map
   (`trimStartMs` / `trimEndMs` / `rotationDegrees`), the batch-only
-  `maxConcurrent`, and the opt-in `debugLogging`, …) must match the keys the
+  `maxConcurrent`, the opt-in `debugLogging`, and the thumbnail keys
+  `positionInMs` / `quality` / `exact` (top-level for `getVideoThumbnail`, per
+  map in `requests` for `getVideoThumbnails`), …) must match the keys the
   natives read via
   `call.argument(...)` / `args[...]`. Renaming a key here means renaming it in all
   three natives.
@@ -363,6 +380,9 @@ a vendored fork of the LightCompressor library:
   is the thumbnail fallback when `MediaMetadataRetriever` cannot decode a frame
   (Dolby Vision / 10-bit): the compressor's own decode → SurfaceTexture → GL
   path, drawn into an RGBA `ImageReader`.
+  [`video/FramePicker.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/video/FramePicker.kt)
+  decides which decoded frame it draws: the first (the sync frame), or for an
+  `exact` thumbnail the one nearest to the requested time.
 - [`utils/`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/utils/)
   — `CompressorUtils.kt` (bitrate / codec-capability / track helpers: `getBitrate`,
   `findTrack`, `isHevcHardwareEncoderAvailable`, `setOutputFileParameters`,
@@ -377,9 +397,11 @@ a vendored fork of the LightCompressor library:
   exactly-once terminal-callback guard.
 - **Unit tests** — [`android/src/test/kotlin/`](android/src/test/kotlin/) (JUnit,
   test-only dependency): the pure logic above — levels, output size, the stall
-  watchdog, failure text, the terminal report (including a job cancelled before
-  it is dispatched), and the faststart rewrite (synthetic MP4 layouts: `stco` /
-  `co64`, `largesize` boxes, already-faststart and malformed input). Run through the example app's Gradle (see Common commands).
+  watchdog, failure text, the thumbnail frame picker, the terminal report
+  (including a job cancelled before it is dispatched), and the faststart rewrite
+  (synthetic MP4 layouts: `stco` / `co64`, `largesize` boxes, already-faststart
+  and malformed input). Run through the example app's Gradle (see Common
+  commands).
 - [`CompressionInterface.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/CompressionInterface.kt)
   — the threading-annotated `CompressionListener` and the `CompressionErrorType`
   enum with `toWireValue()` (the source of the `failureType` strings).
@@ -539,7 +561,17 @@ The demo app is also the only place the native pipeline runs end-to-end.
     output toward grayscale (decoded via `dart:ui`).
   - [`integration_test/input_variety_test.dart`](example/integration_test/input_variety_test.dart)
     — input-variety coverage: no-audio, rotated, and HEVC *input* clips (each
-    derived from the sample via the plugin's own pipeline).
+    derived from the sample via the plugin's own pipeline), and an audio-only
+    file (`sample_audio_only.mp4`): media info, thumbnails, the estimate,
+    compression (with the min-bitrate check on and off) and a batch slot all
+    report it as unsupported.
+  - [`integration_test/thumbnail_exact_test.dart`](example/integration_test/thumbnail_exact_test.dart)
+    — `exact` thumbnails: positions inside the first GOP, from the keyframe
+    times in the clip's `stss` / `stts` / `ctts` / `elst` (`readMp4VideoTiming`),
+    compared as decoded JPEGs — exact frames there differ from the keyframe and
+    from each other, the default near the keyframe and an exact frame at it stay
+    on it, `getVideoThumbnails` honours each request's flag; also past the end,
+    and the HDR clip (Android's `FrameGrabber` path).
   - [`integration_test/hdr_test.dart`](example/integration_test/hdr_test.dart)
     — iPhone-style HDR sources (10-bit HEVC, HLG with Dolby Vision 8.4, and PQ):
     `MediaInfo.isHdr`, compression to SDR by default (output `isHdr == false`),
@@ -550,7 +582,8 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — Matroska input: media info, thumbnails (also two calls at once on the same
     file), the estimate, compression of H.264 and HDR HEVC clips (incl. keeping
     HLG and PQ with HDR10 metadata, and a clip without audio), a batch mixing
-    .mkv and .mp4, and an unsupported codec.
+    .mkv and .mp4, and an unsupported codec (`UnsupportedVideoException` from
+    media info, a thumbnail, the estimate and compression on every platform).
   - [`integration_test/output_format_test.dart`](example/integration_test/output_format_test.dart)
     — the output's shape: a 1080p source kept at its resolution stays 1920×1080,
     a scaled preset keeps the aspect ratio, and the declared codec level (read from
@@ -571,7 +604,8 @@ The demo app is also the only place the native pipeline runs end-to-end.
     cleanly when it is absent or still the committed placeholder** (anything under
     ~5 KB is treated as the placeholder). The clip is excluded from the published
     package — see `.pubignore`. `sample.mp4` is video-only; the other fixtures
-    carry what it lacks — `sample_audio.mp4` (AAC), `sample_pcm.mov` (PCM audio),
+    carry what it lacks — `sample_audio.mp4` (AAC), `sample_audio_only.mp4`
+    (one second of that AAC with no video track), `sample_pcm.mov` (PCM audio),
     `sample_hdr.mp4` (HLG + Dolby Vision 8.4), `sample_hdr_pq.mp4` (PQ /
     HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC) and
     the Matroska clips `sample_h264.mkv`, `sample_hevc_hdr.mkv`,

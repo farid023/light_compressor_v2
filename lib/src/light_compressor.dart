@@ -506,7 +506,9 @@ class LightCompressor {
   /// video located at [path].
   ///
   /// Throws a [VideoNotFoundException] if the file does not exist,
-  /// a [PermissionDeniedException] if it cannot be accessed, or a
+  /// a [PermissionDeniedException] if it cannot be accessed, an
+  /// [UnsupportedVideoException] if it has no readable video track (e.g. an
+  /// audio-only file, or a video codec the platform cannot read), or a
   /// [MediaInfoException] if the metadata could not be read.
   Future<MediaInfo> getMediaInfo(String path) async {
     try {
@@ -533,17 +535,25 @@ class LightCompressor {
   ///   Clamped to the video duration by the native side. Defaults to `0`.
   /// * [quality] — JPEG quality from `0` (smallest) to `100` (best).
   ///   Defaults to `50`.
+  /// * [exact] — whether to grab the frame at (or nearest to) [positionInMs].
+  ///   `false` (the default) returns the nearest keyframe, which is fast but
+  ///   can be a second or more away from [positionInMs], depending on the
+  ///   source's keyframe interval. `true` decodes forward from the previous
+  ///   keyframe to the requested time, so it is slower.
   ///
   /// The image is written to a temporary directory; use [clearCache] to remove
   /// generated files when they are no longer needed.
   ///
   /// Throws a [VideoNotFoundException] if the file does not exist,
-  /// a [PermissionDeniedException] if it cannot be accessed, or a
-  /// [ThumbnailException] if the frame could not be extracted.
+  /// a [PermissionDeniedException] if it cannot be accessed, an
+  /// [UnsupportedVideoException] if it has no readable video track (e.g. an
+  /// audio-only file), or a [ThumbnailException] if the frame could not be
+  /// extracted.
   Future<String> getVideoThumbnail(
     String path, {
     int positionInMs = 0,
     int quality = 50,
+    bool exact = false,
   }) async {
     try {
       final String? thumbnailPath = await _channel
@@ -551,6 +561,7 @@ class LightCompressor {
         'path': path,
         'positionInMs': positionInMs < 0 ? 0 : positionInMs,
         'quality': quality.clamp(0, 100),
+        'exact': exact,
       });
       if (thumbnailPath == null || thumbnailPath.isEmpty) {
         throw const ThumbnailException();
@@ -570,12 +581,18 @@ class LightCompressor {
   /// More efficient than calling [getVideoThumbnail] repeatedly: the native side
   /// opens the source once and extracts every requested frame from it.
   ///
+  /// Each [ThumbnailRequest] carries its own position, quality and
+  /// [ThumbnailRequest.exact] flag, so one call can mix fast keyframe grabs
+  /// with exact frames.
+  ///
   /// Each image is written to a temporary directory; use [clearCache] to remove
   /// generated files when they are no longer needed.
   ///
   /// Throws a [VideoNotFoundException] if the file does not exist,
-  /// a [PermissionDeniedException] if it cannot be accessed, or a
-  /// [ThumbnailException] if no frames could be extracted.
+  /// a [PermissionDeniedException] if it cannot be accessed, an
+  /// [UnsupportedVideoException] if it has no readable video track (e.g. an
+  /// audio-only file), or a [ThumbnailException] if no frames could be
+  /// extracted.
   Future<List<String>> getVideoThumbnails(
     String path,
     List<ThumbnailRequest> requests,

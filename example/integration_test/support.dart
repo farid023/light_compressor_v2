@@ -21,6 +21,17 @@ const String kNoAudioClipSkipReason =
     'Add a real clip WITH an audio track at example/$kAudioSampleAssetKey to '
     'run this test.';
 
+/// Pubspec-relative key of a one-second .mp4 with an AAC audio track and no
+/// video track at all. Regenerate from sample_audio.mp4 with
+/// `tools/make_audio_only.swift`.
+const String kAudioOnlySampleAssetKey =
+    'integration_test/assets/sample_audio_only.mp4';
+
+/// Reason shown when the audio-only file is missing and a test skips.
+const String kNoAudioOnlyClipSkipReason =
+    'Add the audio-only file at example/$kAudioOnlySampleAssetKey to run this '
+    'test.';
+
 /// Pubspec-relative key of a short .mov whose audio is 16-bit PCM, as many
 /// cameras and screen recorders write it. PCM cannot be muxed into the .mp4
 /// output as-is. Regenerate with `tools/make_pcm_mov.swift`.
@@ -95,6 +106,10 @@ Future<String?> prepareSampleSource() =>
 /// Same as [prepareSampleSource] for the clip that carries an audio track.
 Future<String?> prepareAudioSampleSource() =>
     _prepareAsset(kAudioSampleAssetKey, 'source_audio.mp4');
+
+/// Same as [prepareSampleSource] for the audio-only file (no video track).
+Future<String?> prepareAudioOnlySource() =>
+    _prepareAsset(kAudioOnlySampleAssetKey, 'source_audio_only.mp4');
 
 /// Same as [prepareSampleSource] for the clip whose audio is PCM.
 Future<String?> preparePcmAudioSource() =>
@@ -325,4 +340,153 @@ Mp4VideoFacts readMp4VideoFacts(String path) {
     dolbyVisionProfile: dvvC == null ? null : dvvC[2] >> 1,
     dolbyVisionRpus: rpus,
   );
+}
+
+/// When an MP4's video frames are presented, read straight from its sample
+/// tables: every frame and every sync (key) frame, in microseconds, sorted.
+class Mp4VideoTiming {
+  const Mp4VideoTiming({required this.frameTimesUs, required this.syncTimesUs});
+
+  /// Presentation time of every video frame.
+  final List<int> frameTimesUs;
+
+  /// Presentation time of every sync frame (a subset of [frameTimesUs]).
+  final List<int> syncTimesUs;
+
+  /// The shortest gap between two frames.
+  int get frameDurationUs {
+    int shortest = 0;
+    for (int i = 1; i < frameTimesUs.length; i++) {
+      final int gap = frameTimesUs[i] - frameTimesUs[i - 1];
+      if (gap > 0 && (shortest == 0 || gap < shortest)) shortest = gap;
+    }
+    return shortest;
+  }
+}
+
+/// A box in an MP4 file: its four-character [type] and the byte range of its
+/// body, [body] (inclusive) to [end] (exclusive).
+typedef _Mp4Box = ({String type, int body, int end});
+
+/// The boxes directly inside the byte range [start]..[end] of [bytes].
+List<_Mp4Box> _mp4Children(Uint8List bytes, int start, int end) {
+  final List<_Mp4Box> boxes = <_Mp4Box>[];
+  int pos = start;
+  while (pos + 8 <= end) {
+    int size = _u32(bytes, pos);
+    int header = 8;
+    if (size == 1) {
+      size = (_u32(bytes, pos + 8) << 32) | _u32(bytes, pos + 12);
+      header = 16;
+    } else if (size == 0) {
+      size = end - pos;
+    }
+    if (size < header || pos + size > end) break;
+    boxes.add((
+      type: String.fromCharCodes(bytes, pos + 4, pos + 8),
+      body: pos + header,
+      end: pos + size,
+    ));
+    pos += size;
+  }
+  return boxes;
+}
+
+/// The first box at [path] (box types, outermost first) inside [parent].
+_Mp4Box? _mp4Find(Uint8List bytes, _Mp4Box parent, List<String> path) {
+  for (final _Mp4Box box in _mp4Children(bytes, parent.body, parent.end)) {
+    if (box.type != path.first) continue;
+    if (path.length == 1) return box;
+    final _Mp4Box? found = _mp4Find(bytes, box, path.sublist(1));
+    if (found != null) return found;
+  }
+  return null;
+}
+
+/// Reads [Mp4VideoTiming] from the first video track of the MP4 at [path], or
+/// returns null when it has none. A frame's presentation time is its decode
+/// time (`stts`) plus its composition offset (`ctts`), shifted by the media
+/// time of the track's first edit (`elst`); an empty edit isn't handled.
+Mp4VideoTiming? readMp4VideoTiming(String path) {
+  final Uint8List bytes = File(path).readAsBytesSync();
+  final _Mp4Box file = (type: '', body: 0, end: bytes.length);
+  final _Mp4Box? moov = _mp4Find(bytes, file, <String>['moov']);
+  if (moov == null) return null;
+  for (final _Mp4Box trak in _mp4Children(bytes, moov.body, moov.end)) {
+    if (trak.type != 'trak') continue;
+    final _Mp4Box? hdlr = _mp4Find(bytes, trak, <String>['mdia', 'hdlr']);
+    if (hdlr == null ||
+        String.fromCharCodes(bytes, hdlr.body + 8, hdlr.body + 12) != 'vide') {
+      continue;
+    }
+    final _Mp4Box mdhd = _mp4Find(bytes, trak, <String>['mdia', 'mdhd'])!;
+    final int timescale = bytes[mdhd.body] == 1
+        ? _u32(bytes, mdhd.body + 20)
+        : _u32(bytes, mdhd.body + 12);
+    List<String> stbl(String box) => <String>['mdia', 'minf', 'stbl', box];
+
+    // Decode times, one per sample.
+    final _Mp4Box stts = _mp4Find(bytes, trak, stbl('stts'))!;
+    final List<int> times = <int>[];
+    int t = 0;
+    for (int i = 0; i < _u32(bytes, stts.body + 4); i++) {
+      final int count = _u32(bytes, stts.body + 8 + 8 * i);
+      final int delta = _u32(bytes, stts.body + 12 + 8 * i);
+      for (int j = 0; j < count; j++) {
+        times.add(t);
+        t += delta;
+      }
+    }
+
+    // Plus the composition offsets (B-frames).
+    final _Mp4Box? ctts = _mp4Find(bytes, trak, stbl('ctts'));
+    if (ctts != null) {
+      final bool signed = bytes[ctts.body] == 1;
+      int sample = 0;
+      for (int i = 0; i < _u32(bytes, ctts.body + 4); i++) {
+        final int count = _u32(bytes, ctts.body + 8 + 8 * i);
+        final int raw = _u32(bytes, ctts.body + 12 + 8 * i);
+        final int offset = signed ? raw.toSigned(32) : raw;
+        for (int j = 0; j < count && sample < times.length; j++) {
+          times[sample++] += offset;
+        }
+      }
+    }
+
+    // Minus the media time the first non-empty edit starts at.
+    int mediaTime = 0;
+    final _Mp4Box? elst = _mp4Find(bytes, trak, <String>['edts', 'elst']);
+    if (elst != null) {
+      final bool wide = bytes[elst.body] == 1;
+      int p = elst.body + 8;
+      for (int i = 0; i < _u32(bytes, elst.body + 4); i++) {
+        final int start = wide
+            ? ((_u32(bytes, p + 8) << 32) | _u32(bytes, p + 12)).toSigned(64)
+            : _u32(bytes, p + 4).toSigned(32);
+        p += wide ? 20 : 12;
+        if (start >= 0) {
+          mediaTime = start;
+          break;
+        }
+      }
+    }
+    final List<int> frameTimesUs = <int>[
+      for (final int ticks in times)
+        ((ticks - mediaTime) * 1000000 / timescale).round(),
+    ];
+
+    // Sync samples are numbered from 1; without `stss` every sample is one.
+    final _Mp4Box? stss = _mp4Find(bytes, trak, stbl('stss'));
+    final List<int> syncTimesUs = stss == null
+        ? List<int>.of(frameTimesUs)
+        : <int>[
+            for (int i = 0; i < _u32(bytes, stss.body + 4); i++)
+              frameTimesUs[_u32(bytes, stss.body + 8 + 4 * i) - 1],
+          ];
+    return Mp4VideoTiming(
+      frameTimesUs: frameTimesUs..sort(),
+      syncTimesUs: syncTimesUs..sort(),
+    );
+  }
+  return null;
 }

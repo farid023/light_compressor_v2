@@ -217,17 +217,21 @@ void main() {
       return markTestSkipped(kNoMkvClipSkipReason);
     }
 
-    if (Platform.isAndroid) {
-      // Android reports a file without a readable video track with empty
-      // fields rather than an error.
-      final MediaInfo info = await compressor.getMediaInfo(unsupportedSource!);
-      expect(info.width, isNull);
-    } else {
-      await expectLater(
-        compressor.getMediaInfo(unsupportedSource!),
-        throwsA(isA<UnsupportedVideoException>()),
-      );
-    }
+    // iOS/macOS can't copy the track into an .mp4; Android's MediaExtractor
+    // leaves it out. Either way the file has no readable video track.
+    await expectLater(
+      compressor.getMediaInfo(unsupportedSource!),
+      throwsA(isA<UnsupportedVideoException>()),
+    );
+    await expectLater(
+      compressor.getVideoThumbnail(unsupportedSource!),
+      throwsA(isA<UnsupportedVideoException>()),
+    );
+    await expectLater(
+      compressor.getCompressionEstimate(unsupportedSource!,
+          videoQuality: VideoQuality.medium),
+      throwsA(isA<UnsupportedVideoException>()),
+    );
     await expectLater(
       compressRaw(unsupportedSource!, 'lc_it_mkv_unsupported'),
       throwsA(isA<UnsupportedVideoException>()),

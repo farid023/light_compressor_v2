@@ -316,17 +316,24 @@ public struct LightCompressor {
     ///   - positionInMs: the timecode (clamped to the video duration) of the
     ///     frame to capture.
     ///   - quality: JPEG quality from 0 (smallest) to 100 (best).
-    /// - Throws: [MediaError.notFound] or [MediaError.thumbnailFailed].
-    public static func thumbnail(for path: String, positionInMs: Int, quality: Int) throws -> String {
+    ///   - exact: capture the frame at [positionInMs] instead of a nearby
+    ///     keyframe (slower: it decodes from the previous keyframe).
+    /// - Throws: [MediaError.notFound], [MediaError.unreadable] (no video
+    ///   track) or [MediaError.thumbnailFailed].
+    public static func thumbnail(
+        for path: String, positionInMs: Int, quality: Int, exact: Bool = false
+    ) throws -> String {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
         let asset = AVURLAsset(url: try openableURL(path))
+        guard !asset.tracks(withMediaType: .video).isEmpty else {
+            throw MediaError.unreadable
+        }
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+        setTolerance(of: generator, exact: exact)
 
         var seconds = Double(max(0, positionInMs)) / 1000.0
         let durationSeconds = CMTimeGetSeconds(asset.duration)
@@ -350,25 +357,28 @@ public struct LightCompressor {
 
     /// Generates several thumbnails from one source in a single call, returning
     /// their file paths in the same order as [requests]. Each request is a map
-    /// with `"positionInMs"` and `"quality"`.
+    /// with `"positionInMs"`, `"quality"` and `"exact"`.
     ///
-    /// - Throws: [MediaError.notFound] or [MediaError.thumbnailFailed].
+    /// - Throws: [MediaError.notFound], [MediaError.unreadable] (no video
+    ///   track) or [MediaError.thumbnailFailed].
     static func thumbnails(for path: String, requests: [[String: Any]]) throws -> [String] {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
         let asset = AVURLAsset(url: try openableURL(path))
+        guard !asset.tracks(withMediaType: .video).isEmpty else {
+            throw MediaError.unreadable
+        }
         let durationSeconds = CMTimeGetSeconds(asset.duration)
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
 
         var paths: [String] = []
         for request in requests {
             let positionInMs = max(0, (request["positionInMs"] as? Int) ?? 0)
             let quality = min(max((request["quality"] as? Int) ?? 50, 0), 100)
+            setTolerance(of: generator, exact: (request["exact"] as? Bool) ?? false)
             var seconds = Double(positionInMs) / 1000.0
             if durationSeconds.isFinite && durationSeconds > 0 {
                 seconds = min(seconds, max(0, durationSeconds - 0.05))
@@ -447,6 +457,15 @@ public struct LightCompressor {
     }
 
     // MARK: - Media helpers
+
+    /// Lets [generator] return a frame up to a second either side of the
+    /// requested time (usually a keyframe, so it is fast) — or, when [exact],
+    /// only the frame at that time.
+    private static func setTolerance(of generator: AVAssetImageGenerator, exact: Bool) {
+        let tolerance = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = tolerance
+        generator.requestedTimeToleranceAfter = tolerance
+    }
 
     /// Writes [image] as JPEG to [url] using ImageIO (available on iOS & macOS).
     private static func writeJPEG(_ image: CGImage, to url: URL, quality: Double) -> Bool {

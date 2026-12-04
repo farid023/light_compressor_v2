@@ -82,6 +82,7 @@ flutter:
   assets:
     - integration_test/assets/sample.mp4
     - integration_test/assets/sample_audio.mp4
+    - integration_test/assets/sample_audio_only.mp4
     - integration_test/assets/sample_pcm.mov
     - integration_test/assets/sample_surround.mov
     - integration_test/assets/sample_surround.mp4
