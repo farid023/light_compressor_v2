@@ -22,8 +22,14 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUt
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.remapDolbyVisionForDecoding
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.setOutputFileParameters
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.StallWatchdog
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.availableBytes
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.describeFailure
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.encodedFrameRate
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.estimatedBytes
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.isClearlyShortOfSpace
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.notEnoughSpaceMessage
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.onSameVolume
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.requiredFreeBytes
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,6 +77,11 @@ object Compressor {
     @Volatile
     var isRunning = true
 
+    /**
+     * Compresses [srcUri] into [destination]. [copyDirectory] is where the
+     * finished file is copied afterwards while it still exists (shared
+     * storage), or null; the free-space check counts that copy.
+     */
     suspend fun compressVideo(
         index: Int,
         context: Context,
@@ -78,6 +89,7 @@ object Compressor {
         destination: String,
         configuration: Configuration,
         listener: CompressionProgressListener,
+        copyDirectory: File? = null,
     ): Result = withContext(Dispatchers.Default) {
 
         val extractor = MediaExtractor()
@@ -336,6 +348,42 @@ object Compressor {
             else -> getBitrate(actualBitrate, configuration.quality)
         }
 
+        // Free space: fail now rather than when the muxer runs out of room
+        // near the end. The output is the video at newBitrate plus the audio
+        // (re-encoded at audioBitrate, or copied at the source's rate); a
+        // re-encode also spills the audio to the cache while the video
+        // encodes, and shared storage copies the finished file once more.
+        val audioTrackIndex =
+            if (configuration.disableAudio) -1 else findTrack(extractor, isVideo = false)
+        val audioOutputBps: Long = when {
+            audioTrackIndex < 0 -> 0L
+            configuration.audioBitrate != null -> configuration.audioBitrate!!.toLong()
+            else -> findAudioBitrate(extractor).toLong()
+        }
+        val outputDir = File(destination).absoluteFile.parentFile ?: context.cacheDir
+        val audioSpillBytes =
+            if (audioTrackIndex >= 0 && configuration.audioBitrate != null &&
+                onSameVolume(outputDir, context.cacheDir)
+            ) estimatedBytes(configuration.audioBitrate!!.toLong(), outDurationUs) else 0L
+        val neededBytes = requiredFreeBytes(
+            estimatedBytes(newBitrate.toLong() + audioOutputBps, outDurationUs),
+            audioSpillBytes,
+            copiedOnSameVolume = copyDirectory != null && onSameVolume(outputDir, copyDirectory),
+        )
+        val freeBytes = availableBytes(outputDir)
+        if (configuration.debugLogging) {
+            Log.d(DEBUG_TAG, "space #$index needed=$neededBytes available=${freeBytes ?: "?"}")
+        }
+        if (isClearlyShortOfSpace(freeBytes, neededBytes)) {
+            try { extractor.release() } catch (ignored: Exception) {}
+            return@withContext Result(
+                index,
+                success = false,
+                failureMessage = notEnoughSpaceMessage(neededBytes, freeBytes ?: 0L),
+                errorType = CompressionErrorType.UNKNOWN,
+            )
+        }
+
         //Handle rotation values and swapping height and width if needed
         rotation = when (rotation) {
             90, 270 -> {
@@ -407,8 +455,14 @@ object Compressor {
         ) {
             val adjusted = (newBitrate.toDouble() * targetBytes / result.size)
                 .coerceIn(floor, actualBitrate.toDouble()).toInt()
-            // Skip pass 2 when it can't lower the bitrate (already at the floor).
-            if (adjusted < newBitrate) {
+            // Skip pass 2 when it can't lower the bitrate (already at the floor),
+            // or when there is clearly no room for its temp file next to pass 1
+            // — pass 1 is a valid result, so that isn't a failure.
+            val roomForPass2 = !isClearlyShortOfSpace(
+                availableBytes(outputDir),
+                estimatedBytes(adjusted.toLong() + audioOutputBps, outDurationUs),
+            )
+            if (adjusted < newBitrate && roomForPass2) {
                 // Pass 2 writes to a temp; the valid pass-1 output is kept until
                 // pass 2 succeeds, then atomically replaced. A fresh extractor is
                 // required — start() drains and releases the one it is given.

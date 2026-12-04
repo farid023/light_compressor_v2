@@ -195,6 +195,7 @@ object VideoCompressor : CoroutineScope by MainScope() {
                             desFile.path,
                             configuration,
                             listener,
+                            storageConfiguration.copyDirectory(context),
                         )
 
                         // Runs in Main(UI) Thread
@@ -262,6 +263,7 @@ object VideoCompressor : CoroutineScope by MainScope() {
         destPath: String,
         configuration: Configuration,
         listener: CompressionListener,
+        copyDirectory: File?,
     ): Result = withContext(Dispatchers.Default) {
         return@withContext compressVideo(
             index,
@@ -274,6 +276,7 @@ object VideoCompressor : CoroutineScope by MainScope() {
                     listener.onProgress(index, progress)
                 }
             },
+            copyDirectory,
         )
     }
 

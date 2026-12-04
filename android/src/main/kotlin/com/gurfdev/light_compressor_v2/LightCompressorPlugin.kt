@@ -25,6 +25,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoQuality
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.*
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.encodedFrameRate
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.estimatedBytes
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.FrameGrabber
 import com.google.gson.Gson
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -814,8 +815,8 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 }
                 val rotation =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                val durationSec =
-                    (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+                val durationMs =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 val sourceBitrate =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
                 val hasAudio =
@@ -858,7 +859,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
 
                 val audioBitrate = if (disableAudio || !hasAudio) 0 else 128_000
                 val estimatedSize =
-                    ((targetBitrate + audioBitrate) / 8.0 * durationSec * 1.02).toLong()
+                    estimatedBytes(targetBitrate.toLong() + audioBitrate, durationMs * 1000L)
                 val ratio =
                     if (originalSize > 0)
                         ((1 - estimatedSize.toDouble() / originalSize) * 100).coerceIn(0.0, 100.0)
