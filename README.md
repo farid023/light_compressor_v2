@@ -103,6 +103,10 @@ preserving perceptual quality, producing a smaller MP4.
 - **Minimum-bitrate guard** — with `isMinBitrateCheckEnabled` (on by default, a
   ~2 Mbps threshold) the plugin skips already-low-bitrate sources instead of
   re-compressing them, avoiding cumulative quality loss.
+- **Free-space check** — before encoding, the plugin compares the free space with
+  what the video will write and fails at once (an `OnFailure`) when it clearly
+  won't fit, instead of running out of room near the end. See
+  [Large files](#large-files).
 
 ## Platform setup
 
@@ -284,7 +288,9 @@ if (result is OnSuccess && !result.targetSizeMet) {
 `targetSizeMb` is approximate (single-pass is typically within ~10–15%). Add
 `twoPass: true` to land closer: the compressor re-encodes a second time only if the
 first pass overshot the target (an undershoot is kept as-is), roughly doubling the
-time on overshooting clips. `OnSuccess.passesUsed` reports how many passes ran.
+time on overshooting clips. The second pass is also skipped when there is clearly
+no room for its temporary file next to the first pass's output — the first pass is
+kept. `OnSuccess.passesUsed` reports how many passes ran.
 `audioSampleRate` is honoured on iOS/macOS; **Android re-encodes audio at the source
 sample rate** (no resampler), so only the audio `bitrate` applies there.
 On iOS/macOS, re-encoded audio with more than two channels (e.g. 5.1) is
@@ -412,7 +418,10 @@ await compressor.clearCache(); // delete temporary files created during compress
 ### Error handling
 
 Recognised native failures are thrown as typed exceptions; unclassified failures are
-returned as `OnFailure` instead.
+returned as `OnFailure` instead. Running short of storage is one of the latter: a
+video that clearly won't fit in the free space returns an `OnFailure`
+(`failureType: unknown`) whose message starts with *"Not enough free storage
+space"* and says how much it needs and how much is available.
 
 ```dart
 try {
@@ -428,6 +437,27 @@ try {
 
 ## Large files
 
+- **Free space is checked before encoding.** The plugin estimates what a video will
+  write — the same bitrate × duration math as `getCompressionEstimate`, plus 2%
+  container overhead — and adds what exists next to the output while it is written:
+  on Android, the re-encoded audio spilled to the cache (with an `AudioConfig`) and,
+  with shared storage, the second copy made when the finished file goes into
+  MediaStore; on iOS/macOS, a Matroska source's `.mp4` copy is checked on its own
+  before it is made. When the free space is clearly short of that — below 90% of
+  it, since the estimate is approximate — the video fails at once with an
+  `OnFailure` instead of running until the writer fails. A borderline case runs as
+  before. Videos of a batch are checked one by one as they start, so a batch can
+  still run out of room part-way. Android reads the source where it is (it no
+  longer copies it into the cache first), so a compression needs no room for a
+  second copy of the source.
+- **Size steps down for high frame rates (Android).** Encoders advertise the sizes
+  they can encode at each frame rate. When the output size is beyond the encoder at
+  the output's frame rate — a 4K60 source kept at its resolution on an encoder that
+  does 4K only at 30 fps, or 240 fps slow motion — the size is stepped down, keeping
+  the aspect ratio, until the encoder takes it (to half the size at most; beyond
+  that it is left as it was). `getCompressionEstimate` reports the same size.
+  Lower the rate with `videoFps` to keep more resolution. iOS/macOS have no such
+  per-rate limits to check: VideoToolbox encodes the size it is given.
 - **Audio re-encode spills to disk, not RAM (Android).** Passing an `AudioConfig`
   makes Android buffer the encoded audio to a temp file and stream it into the muxer
   (needed because `MediaMuxer` wants the audio format before it starts), so memory
@@ -539,7 +569,7 @@ Predicts the output **without transcoding**. The parameters mirror the ones on `
 |-----------|------|:--------:|---------|-------------|
 | `path` | `String` | ✅ | — | Absolute path to the source video. |
 | `videoQuality` | `VideoQuality` | ✅ | — | Quality preset to estimate for. |
-| `videoFormat` | `VideoFormat` | | `h264` | Output codec. Does **not** change the estimated size — the compressor targets the same bitrate for H.264/H.265. |
+| `videoFormat` | `VideoFormat` | | `h264` | Output codec. Does **not** change the estimated size — the compressor targets the same bitrate for H.264/H.265. On Android the output dimensions are rounded for that codec's encoder. |
 | `keepOriginalResolution` | `bool` | | `false` | Keep source dimensions instead of downscaling. |
 | `videoWidth` / `videoHeight` | `int?` | | `null` | Custom output size (set both together). |
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the preset). |
