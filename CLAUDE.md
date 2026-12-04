@@ -487,7 +487,10 @@ The demo app is also the only place the native pipeline runs end-to-end.
   [`lib/batch_compress_view.dart`](example/lib/batch_compress_view.dart),
   [`lib/video_player.dart`](example/lib/video_player.dart),
   [`lib/utils/file_utils.dart`](example/lib/utils/file_utils.dart). Uses
-  `file_picker` to choose sources and `video_player` to preview output.
+  `file_picker` to choose sources and `video_player` to preview output. Its
+  Material widgets come from `package:material_ui` (Flutter 3.50 deprecated
+  `package:flutter/material.dart`) — an **example-only** dependency that needs
+  Flutter ≥ 3.47; the plugin's `lib/` uses no Material and keeps its 3.24 floor.
 - **Integration tests** (run on a real device/emulator/simulator):
   - [`integration_test/plugin_integration_test.dart`](example/integration_test/plugin_integration_test.dart)
     — the main suite: metadata, thumbnails, options, progress streams,
@@ -606,6 +609,17 @@ build step.
   large explicit rule set (e.g. `always_specify_types`, `prefer_single_quotes`,
   `sort_constructors_first`, `directives_ordering`) — *not* stock `flutter_lints`.
   `flutter analyze` must be clean.
+- **Dev / CI toolchain: Flutter 3.50.1**, pinned in
+  [`ci.yml`](.github/workflows/ci.yml) (both jobs) so a new stable can't turn CI
+  red on its own — moving to a newer Flutter is a deliberate change. This binds
+  the repo, not consumers (the package floor above is unchanged). Under it the
+  example's Android build follows Flutter 3.50's Gradle checker: the example uses
+  Gradle 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20, and the build *fails* below Gradle
+  9.3.1, AGP 9.1.1 or Kotlin 2.4.10. Flutter 3.50 also rewrites a few files on
+  its own — the `analyzer: exclude:` entries in both `analysis_options.yaml`
+  files (`flutter pub get`) and the example's deployment targets (iOS 15.0,
+  macOS 12.0, what its engine frameworks are built for). Keep them: reverted,
+  the tool re-applies them on the next run.
 - **Source and code comments are in English** (user-facing communication is in
   Russian).
 - **Releasing:** bump the version in [`pubspec.yaml`](pubspec.yaml), add a
