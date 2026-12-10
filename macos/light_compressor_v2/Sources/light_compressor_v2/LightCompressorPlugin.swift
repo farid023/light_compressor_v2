@@ -67,6 +67,7 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
                 }
 
                 let edit = myArgs["edit"] as? [String: Any]
+                let watermark = Self.parseWatermark(myArgs["watermark"] as? [String: Any])
                 running = true
                 compression = videoCompressor.compressVideo(
                     videos: [.init(
@@ -92,7 +93,8 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
                             brightness: edit?["brightness"] as? Double,
                             contrast: edit?["contrast"] as? Double,
                             saturation: edit?["saturation"] as? Double,
-                            debugLogging: myArgs["debugLogging"] as? Bool ?? false)
+                            debugLogging: myArgs["debugLogging"] as? Bool ?? false,
+                            watermark: watermark)
                     )],
                     progressQueue: .main,
                     progressHandler: { _, progress in
@@ -225,6 +227,7 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         let audioSampleRate    = args["audioSampleRate"]    as? Int
         let twoPass            = args["twoPass"]            as? Bool ?? false
         let edit               = args["edit"]               as? [String: Any]
+        let watermark          = Self.parseWatermark(args["watermark"] as? [String: Any])
         let videoHeight        = args["videoHeight"]        as? Int
         let videoWidth         = args["videoWidth"]         as? Int
         let videoSize: CGSize? = videoWidth != nil && videoHeight != nil
@@ -252,7 +255,8 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
             contrast: edit?["contrast"] as? Double,
             saturation: edit?["saturation"] as? Double,
             maxConcurrent: args["maxConcurrent"] as? Int,
-            debugLogging: args["debugLogging"] as? Bool ?? false)
+            debugLogging: args["debugLogging"] as? Bool ?? false,
+            watermark: watermark)
 
         let count = paths.count
         var videos: [LightCompressor.Video] = []
@@ -469,6 +473,23 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         return nil
     }
     
+    private static func parseWatermark(_ map: [String: Any]?) -> LightCompressor.Video.Watermark? {
+        guard let map, let imagePath = map["imagePath"] as? String else { return nil }
+        return LightCompressor.Video.Watermark(
+            imagePath: imagePath,
+            positionMode: (map["positionMode"] as? String) ?? "fixed",
+            alignment: (map["alignment"] as? String) ?? "bottomRight",
+            widthFraction: (map["widthFraction"] as? NSNumber)?.doubleValue ?? 0.25,
+            opacity: (map["opacity"] as? NSNumber)?.doubleValue ?? 1.0,
+            marginX: (map["marginX"] as? NSNumber)?.doubleValue ?? 0.03,
+            marginY: (map["marginY"] as? NSNumber)?.doubleValue ?? 0.03,
+            showDurationMs: (map["showDurationMs"] as? NSNumber)?.intValue,
+            intervalDurationMs: (map["intervalDurationMs"] as? NSNumber)?.intValue,
+            initialDelayMs: (map["initialDelayMs"] as? NSNumber)?.intValue ?? 0,
+            fadeDurationMs: (map["fadeDurationMs"] as? NSNumber)?.intValue ?? 0,
+            seed: (map["seed"] as? NSNumber)?.int64Value ?? 0)
+    }
+
     private func getVideoQuality(quality: String) -> VideoQuality{
         switch quality {
         case "very_low":

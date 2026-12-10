@@ -10,6 +10,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.CompressionProgres
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.ProgressInfo
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoFormat
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.Configuration
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.WatermarkOptions
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.encoderOutputSize
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.findTrack
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.isHdr
@@ -77,6 +78,19 @@ object Compressor {
         configuration: Configuration,
         listener: CompressionProgressListener,
     ): Result = withContext(Dispatchers.Default) {
+
+        // Validate watermark image up front so an unreadable image fails fast
+        // without spinning up MediaCodec or misreporting the video as missing.
+        configuration.watermark?.let { wm ->
+            val wmFile = File(wm.imagePath)
+            if (!wmFile.exists() || wmFile.length() == 0L) {
+                return@withContext Result(
+                    index,
+                    success = false,
+                    failureMessage = "Watermark image is missing or unreadable.",
+                )
+            }
+        }
 
         val extractor = MediaExtractor()
         // Retrieve the source's metadata to be used as input to generate new values for compression
@@ -390,6 +404,7 @@ object Compressor {
             outputMime, targetSizeMet, configuration.videoFps, audioTranscode,
             trimStartUs, loopTrimEndUs,
             colorBrightness, colorContrast, colorSaturation,
+            configuration.watermark,
         )
 
         if (twoPassEnabled && result.success && isRunning &&
@@ -422,6 +437,7 @@ object Compressor {
                         configuration.videoFps, audioTranscode,
                         trimStartUs, loopTrimEndUs,
                         colorBrightness, colorContrast, colorSaturation,
+                        configuration.watermark,
                     )
                     passesUsed = 2
                     if (pass2.success) {
@@ -498,6 +514,7 @@ object Compressor {
         brightness: Float,
         contrast: Float,
         saturation: Float,
+        watermark: WatermarkOptions?,
     ): Result {
 
         if (newWidth != 0 && newHeight != 0) {
@@ -610,7 +627,15 @@ object Compressor {
                     //Move to executing state
                     encoder.start()
 
-                    outputSurface = OutputSurface(brightness, contrast, saturation)
+                    outputSurface = OutputSurface(
+                        brightness = brightness,
+                        contrast = contrast,
+                        saturation = saturation,
+                        outputWidth = newWidth,
+                        outputHeight = newHeight,
+                        editRotation = rotation,
+                        watermark = watermark,
+                    )
 
                     decoder = prepareDecoder(inputFormat, outputSurface)
 
@@ -819,7 +844,7 @@ object Compressor {
                                                 }
 
                                                 if (!errorWait) {
-                                                    outputSurface.drawImage()
+                                                    outputSurface.drawImage(rebasedUs)
 
                                                     inputSurface.setPresentationTime(rebasedUs * 1000)
 

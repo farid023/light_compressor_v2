@@ -3,11 +3,16 @@ package com.gurfdev.light_compressor_v2.lightcompressorlibrary.video
 import android.graphics.SurfaceTexture
 import android.graphics.SurfaceTexture.OnFrameAvailableListener
 import android.view.Surface
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.WatermarkOptions
 
 class OutputSurface(
     private val brightness: Float = 0f,
     private val contrast: Float = 1f,
     private val saturation: Float = 1f,
+    private val outputWidth: Int = 0,
+    private val outputHeight: Int = 0,
+    private val editRotation: Int = 0,
+    private val watermark: WatermarkOptions? = null,
 ) : OnFrameAvailableListener {
 
     private var mSurfaceTexture: SurfaceTexture? = null
@@ -29,7 +34,15 @@ class OutputSurface(
      * with the SurfaceTexture.
      */
     private fun setup() {
-        mTextureRender = TextureRenderer(brightness, contrast, saturation)
+        mTextureRender = TextureRenderer(
+            brightness = brightness,
+            contrast = contrast,
+            saturation = saturation,
+            outputWidth = outputWidth,
+            outputHeight = outputHeight,
+            editRotation = editRotation,
+            watermark = watermark,
+        )
         mTextureRender?.let {
             it.surfaceCreated()
 
@@ -50,6 +63,7 @@ class OutputSurface(
      */
     fun release() {
         mSurface?.release()
+        mTextureRender?.release()
 
         mTextureRender = null
         mSurface = null
@@ -94,8 +108,8 @@ class OutputSurface(
     /**
      * Draws the data from SurfaceTexture onto the current EGL surface.
      */
-    fun drawImage() {
-        mTextureRender?.drawFrame(mSurfaceTexture!!)
+    fun drawImage(ptsUs: Long = 0L) {
+        mTextureRender?.drawFrame(mSurfaceTexture!!, ptsUs)
     }
 
     override fun onFrameAvailable(p0: SurfaceTexture?) {

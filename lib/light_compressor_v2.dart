@@ -14,3 +14,4 @@ export 'src/thumbnail_request.dart';
 export 'src/video.dart';
 export 'src/video_edit.dart';
 export 'src/video_format.dart';
+export 'src/watermark_config.dart';
