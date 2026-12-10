@@ -157,6 +157,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         if (background != null) maybeRequestNotificationPermission()
         val videoFormat = parseVideoFormat(call)
         val edit = parseEdit(call)
+        val watermark = parseWatermark(call)
         val debugLogging: Boolean = call.argument("debugLogging") ?: false
 
         if (isSharedStorage) {
@@ -164,20 +165,20 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 requestPermissionAndCompress33(
                     path, result, quality, isMinBitrateCheckEnabled,
                     videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer,
-                    storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+                    storageConfiguration, videoName, background, videoFormat, edit, watermark, debugLogging
                 )
             } else {
                 requestPermissionAndCompressLegacy(
                     path, result, quality, isMinBitrateCheckEnabled,
                     videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer,
-                    storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+                    storageConfiguration, videoName, background, videoFormat, edit, watermark, debugLogging
                 )
             }
         } else {
             compressVideo(
                 path, result, quality, isMinBitrateCheckEnabled,
                 videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer,
-                storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+                storageConfiguration, videoName, background, videoFormat, edit, watermark, debugLogging
             )
         }
     }
@@ -202,6 +203,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         background: BackgroundParams?,
         videoFormat: VideoFormat,
         edit: EditParams?,
+        watermark: WatermarkOptions?,
         debugLogging: Boolean,
     ) {
         val sourcePath = path
@@ -245,6 +247,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 contrast = edit?.contrast,
                 saturation = edit?.saturation,
                 debugLogging = debugLogging,
+                watermark = watermark,
             ),
             listener = object : CompressionListener {
                 override fun onStart(index: Int) {}
@@ -355,6 +358,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         if (background != null) maybeRequestNotificationPermission()
 
         val edit = parseEdit(call)
+        val watermark = parseWatermark(call)
         val count = paths.size
         val results = arrayOfNulls<Map<String, Any?>>(count)
         val percents = FloatArray(count)
@@ -411,6 +415,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 saturation = edit?.saturation,
                 maxConcurrent = call.argument("maxConcurrent"),
                 debugLogging = call.argument("debugLogging") ?: false,
+                watermark = watermark,
             ),
             listener = object : CompressionListener {
                 override fun onStart(index: Int) {}
@@ -482,7 +487,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         disableAudio: Boolean, resizer: VideoResizer?,
         storageConfiguration: StorageConfiguration, videoName: String,
         background: BackgroundParams?, videoFormat: VideoFormat, edit: EditParams?,
-        debugLogging: Boolean
+        watermark: WatermarkOptions?, debugLogging: Boolean
     ) {
         if (ContextCompat.checkSelfPermission(
                 activity, Manifest.permission.READ_MEDIA_VIDEO
@@ -501,7 +506,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
         compressVideo(
             path, result, quality, isMinBitrateCheckEnabled,
-            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, watermark, debugLogging
         )
     }
 
@@ -513,7 +518,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         disableAudio: Boolean, resizer: VideoResizer?,
         storageConfiguration: StorageConfiguration, videoName: String,
         background: BackgroundParams?, videoFormat: VideoFormat, edit: EditParams?,
-        debugLogging: Boolean
+        watermark: WatermarkOptions?, debugLogging: Boolean
     ) {
         val permissions = arrayOf(
             Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -524,7 +529,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
         compressVideo(
             path, result, quality, isMinBitrateCheckEnabled,
-            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, watermark, debugLogging
         )
     }
 
@@ -575,6 +580,26 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
             brightness = (map["brightness"] as? Number)?.toDouble(),
             contrast = (map["contrast"] as? Number)?.toDouble(),
             saturation = (map["saturation"] as? Number)?.toDouble(),
+        )
+    }
+
+    /** Parses the optional nested `watermark` map sent from Dart. */
+    private fun parseWatermark(call: MethodCall): WatermarkOptions? {
+        val map = call.argument<Map<String, Any?>>("watermark") ?: return null
+        val imagePath = map["imagePath"] as? String ?: return null
+        return WatermarkOptions(
+            imagePath = imagePath,
+            positionMode = (map["positionMode"] as? String) ?: "fixed",
+            alignment = (map["alignment"] as? String) ?: "bottomRight",
+            widthFraction = (map["widthFraction"] as? Number)?.toFloat() ?: 0.25f,
+            opacity = (map["opacity"] as? Number)?.toFloat() ?: 1.0f,
+            marginX = (map["marginX"] as? Number)?.toFloat() ?: 0.03f,
+            marginY = (map["marginY"] as? Number)?.toFloat() ?: 0.03f,
+            showDurationMs = (map["showDurationMs"] as? Number)?.toLong(),
+            intervalDurationMs = (map["intervalDurationMs"] as? Number)?.toLong(),
+            initialDelayMs = (map["initialDelayMs"] as? Number)?.toLong() ?: 0L,
+            fadeDurationMs = (map["fadeDurationMs"] as? Number)?.toLong() ?: 0L,
+            seed = (map["seed"] as? Number)?.toLong() ?: 0L,
         )
     }
 

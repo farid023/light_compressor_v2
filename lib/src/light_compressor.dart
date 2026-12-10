@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:light_compressor_v2/light_compressor_v2.dart';
+import 'package:light_compressor_v2/src/watermark_rasterizer.dart';
 
 /// Video quality presets to determine the target bitrate for compression.
 enum VideoQuality {
@@ -149,6 +150,8 @@ class LightCompressor {
   /// * [edit] — Optional native edits applied during compression: trim to a
   ///   time range and/or rotate by a quarter-turn; see [VideoEdit]. Defaults to
   ///   `null` (no edits).
+  /// * [watermark] — Optional static or dynamic watermark burned into the
+  ///   compressed frames; see [WatermarkConfig]. Defaults to `null`.
   /// * [debugLogging] — When `true`, the native side emits structured debug log
   ///   lines for this compression (the resolved encode plan and the outcome),
   ///   with file paths reduced to their base names. Off by default. Intended for
@@ -177,95 +180,109 @@ class LightCompressor {
     BackgroundConfig? background,
     AudioConfig? audio,
     VideoEdit? edit,
+    WatermarkConfig? watermark,
     bool debugLogging = false,
   }) async {
-    final Map<String, dynamic> response = jsonDecode(
-      await _channel
-          .invokeMethod<dynamic>('startCompression', <String, dynamic>{
-        'path': path,
-        'videoQuality': videoQuality.toString().split('.').last,
-        'isSharedStorage': android.isSharedStorage,
-        'saveAt': android.saveAt.name,
-        'disableAudio': disableAudio,
-        'audioBitrate': audio?.bitrate,
-        'audioSampleRate': audio?.sampleRate,
-        'keepOriginalResolution': video.keepOriginalResolution,
-        'isMinBitrateCheckEnabled': isMinBitrateCheckEnabled,
-        'videoBitrateInMbps': video.videoBitrateInMbps,
-        'targetSizeBytes': video.targetSizeMb != null
-            ? video.targetSizeMb! * 1000 * 1000
-            : null,
-        'twoPass': video.twoPass,
-        'videoHeight': video.videoHeight,
-        'videoWidth': video.videoWidth,
-        'videoFps': video.videoFps,
-        'videoName': video.videoName,
-        'saveInGallery': ios.saveInGallery,
-        'videoFormat': videoFormat.name,
-        'hdrMode': hdrMode.name,
-        'background': background?.toMap(),
-        'edit': edit?.toMap(),
-        'debugLogging': debugLogging,
-      }),
-    );
+    final ResolvedWatermark? resolvedWatermark =
+        watermark != null ? await WatermarkRasterizer.resolve(watermark) : null;
+    try {
+      final Map<String, dynamic> response = jsonDecode(
+        await _channel
+            .invokeMethod<dynamic>('startCompression', <String, dynamic>{
+          'path': path,
+          'videoQuality': videoQuality.toString().split('.').last,
+          'isSharedStorage': android.isSharedStorage,
+          'saveAt': android.saveAt.name,
+          'disableAudio': disableAudio,
+          'audioBitrate': audio?.bitrate,
+          'audioSampleRate': audio?.sampleRate,
+          'keepOriginalResolution': video.keepOriginalResolution,
+          'isMinBitrateCheckEnabled': isMinBitrateCheckEnabled,
+          'videoBitrateInMbps': video.videoBitrateInMbps,
+          'targetSizeBytes': video.targetSizeMb != null
+              ? video.targetSizeMb! * 1000 * 1000
+              : null,
+          'twoPass': video.twoPass,
+          'videoHeight': video.videoHeight,
+          'videoWidth': video.videoWidth,
+          'videoFps': video.videoFps,
+          'videoName': video.videoName,
+          'saveInGallery': ios.saveInGallery,
+          'videoFormat': videoFormat.name,
+          'hdrMode': hdrMode.name,
+          'background': background?.toMap(),
+          'edit': edit?.toMap(),
+          'watermark': resolvedWatermark != null
+              ? watermark!.toMap(
+                  resolvedWatermark.imagePath,
+                  resolvedSeed: resolvedWatermark.seed,
+                )
+              : null,
+          'debugLogging': debugLogging,
+        }),
+      );
 
-    if (response['onSuccess'] != null) {
-      final String destinationPath = response['onSuccess'] as String;
-      if (destinationPath.isEmpty) {
-        return const OnFailure(
-          'Compression reported success but returned no output path.',
+      if (response['onSuccess'] != null) {
+        final String destinationPath = response['onSuccess'] as String;
+        if (destinationPath.isEmpty) {
+          return const OnFailure(
+            'Compression reported success but returned no output path.',
+          );
+        }
+
+        final double duration =
+            (response['duration'] as num?)?.toDouble() ?? 0.0;
+
+        // Prefer the sizes reported by the native side. The output file may live
+        // in scoped/shared storage (e.g. MediaStore on Android) whose path is not
+        // directly readable via `File`, so re-reading it in Dart is unreliable.
+        int originalSize = (response['originalSize'] as num?)?.toInt() ?? 0;
+        int compressedSize = (response['compressedSize'] as num?)?.toInt() ?? 0;
+
+        // Fallback to reading from disk when the native side did not report sizes.
+        if (originalSize <= 0) {
+          originalSize = _fileSizeOrZero(path);
+        }
+        if (compressedSize <= 0) {
+          compressedSize = _fileSizeOrZero(destinationPath);
+        }
+
+        final double ratio = originalSize > 0
+            ? ((1 - compressedSize / originalSize) * 100).clamp(0.0, 100.0)
+            : 0.0;
+
+        return OnSuccess(
+          destinationPath: destinationPath,
+          originalSize: originalSize,
+          compressedSize: compressedSize,
+          duration: duration,
+          ratio: ratio,
+          usedFormat: _videoFormatFromWire(response['usedFormat'] as String?),
+          targetSizeMet: (response['targetSizeMet'] as bool?) ?? true,
+          passesUsed: (response['passesUsed'] as num?)?.toInt() ?? 1,
+          isHdr: (response['isHdr'] as bool?) ?? false,
         );
+      } else if (response['onFailure'] != null) {
+        final String failureMessage = response['onFailure'] as String;
+        final String? failureType = response['failureType'] as String?;
+        final LightCompressorException? exception = _exceptionFor(
+          failureType,
+          failureMessage,
+        );
+        if (exception != null) {
+          throw exception;
+        }
+        return OnFailure(
+          failureMessage,
+          failureType: _failureTypeFromWire(failureType),
+        );
+      } else if (response['onCancelled'] != null) {
+        return OnCancelled(isCancelled: response['onCancelled'] == true);
+      } else {
+        return const OnFailure('Something went wrong');
       }
-
-      final double duration = (response['duration'] as num?)?.toDouble() ?? 0.0;
-
-      // Prefer the sizes reported by the native side. The output file may live
-      // in scoped/shared storage (e.g. MediaStore on Android) whose path is not
-      // directly readable via `File`, so re-reading it in Dart is unreliable.
-      int originalSize = (response['originalSize'] as num?)?.toInt() ?? 0;
-      int compressedSize = (response['compressedSize'] as num?)?.toInt() ?? 0;
-
-      // Fallback to reading from disk when the native side did not report sizes.
-      if (originalSize <= 0) {
-        originalSize = _fileSizeOrZero(path);
-      }
-      if (compressedSize <= 0) {
-        compressedSize = _fileSizeOrZero(destinationPath);
-      }
-
-      final double ratio = originalSize > 0
-          ? ((1 - compressedSize / originalSize) * 100).clamp(0.0, 100.0)
-          : 0.0;
-
-      return OnSuccess(
-        destinationPath: destinationPath,
-        originalSize: originalSize,
-        compressedSize: compressedSize,
-        duration: duration,
-        ratio: ratio,
-        usedFormat: _videoFormatFromWire(response['usedFormat'] as String?),
-        targetSizeMet: (response['targetSizeMet'] as bool?) ?? true,
-        passesUsed: (response['passesUsed'] as num?)?.toInt() ?? 1,
-        isHdr: (response['isHdr'] as bool?) ?? false,
-      );
-    } else if (response['onFailure'] != null) {
-      final String failureMessage = response['onFailure'] as String;
-      final String? failureType = response['failureType'] as String?;
-      final LightCompressorException? exception = _exceptionFor(
-        failureType,
-        failureMessage,
-      );
-      if (exception != null) {
-        throw exception;
-      }
-      return OnFailure(
-        failureMessage,
-        failureType: _failureTypeFromWire(failureType),
-      );
-    } else if (response['onCancelled'] != null) {
-      return OnCancelled(isCancelled: response['onCancelled'] == true);
-    } else {
-      return const OnFailure('Something went wrong');
+    } finally {
+      await resolvedWatermark?.dispose();
     }
   }
 
@@ -298,6 +315,9 @@ class LightCompressor {
   /// [edit] applies the same native trim/rotate edits to every video; see
   /// [VideoEdit].
   ///
+  /// [watermark] applies the same watermark (rasterized once for the batch) to
+  /// every video; see [WatermarkConfig].
+  ///
   /// [maxConcurrent] caps how many videos transcode at the same time. Leaving it
   /// `null` keeps each platform's default (Android compresses up to 2 at once;
   /// Apple starts them all). Setting it (must be `>= 1`) is honoured on every
@@ -327,6 +347,7 @@ class LightCompressor {
     BackgroundConfig? background,
     AudioConfig? audio,
     VideoEdit? edit,
+    WatermarkConfig? watermark,
     int? maxConcurrent,
     bool debugLogging = false,
   }) async {
@@ -356,44 +377,56 @@ class LightCompressor {
       return <Result>[];
     }
 
-    final List<dynamic>? response = await _channel
-        .invokeListMethod<dynamic>('startBatchCompression', <String, dynamic>{
-      'paths': paths,
-      'videoNames': videoNames,
-      'videoQuality': videoQuality.toString().split('.').last,
-      'isSharedStorage': android.isSharedStorage,
-      'saveAt': android.saveAt.name,
-      'saveInGallery': ios.saveInGallery,
-      'keepOriginalResolution': keepOriginalResolution,
-      'videoWidth': videoWidth,
-      'videoHeight': videoHeight,
-      'videoBitrateInMbps': videoBitrateInMbps,
-      'targetSizeBytes':
-          targetSizeMb != null ? targetSizeMb * 1000 * 1000 : null,
-      'twoPass': twoPass,
-      'videoFps': videoFps,
-      'disableAudio': disableAudio,
-      'audioBitrate': audio?.bitrate,
-      'audioSampleRate': audio?.sampleRate,
-      'isMinBitrateCheckEnabled': isMinBitrateCheckEnabled,
-      'videoFormat': videoFormat.name,
-      'hdrMode': hdrMode.name,
-      'background': background?.toMap(),
-      'edit': edit?.toMap(),
-      'maxConcurrent': maxConcurrent,
-      'debugLogging': debugLogging,
-    });
+    final ResolvedWatermark? resolvedWatermark =
+        watermark != null ? await WatermarkRasterizer.resolve(watermark) : null;
+    try {
+      final List<dynamic>? response = await _channel
+          .invokeListMethod<dynamic>('startBatchCompression', <String, dynamic>{
+        'paths': paths,
+        'videoNames': videoNames,
+        'videoQuality': videoQuality.toString().split('.').last,
+        'isSharedStorage': android.isSharedStorage,
+        'saveAt': android.saveAt.name,
+        'saveInGallery': ios.saveInGallery,
+        'keepOriginalResolution': keepOriginalResolution,
+        'videoWidth': videoWidth,
+        'videoHeight': videoHeight,
+        'videoBitrateInMbps': videoBitrateInMbps,
+        'targetSizeBytes':
+            targetSizeMb != null ? targetSizeMb * 1000 * 1000 : null,
+        'twoPass': twoPass,
+        'videoFps': videoFps,
+        'disableAudio': disableAudio,
+        'audioBitrate': audio?.bitrate,
+        'audioSampleRate': audio?.sampleRate,
+        'isMinBitrateCheckEnabled': isMinBitrateCheckEnabled,
+        'videoFormat': videoFormat.name,
+        'hdrMode': hdrMode.name,
+        'background': background?.toMap(),
+        'edit': edit?.toMap(),
+        'watermark': resolvedWatermark != null
+            ? watermark!.toMap(
+                resolvedWatermark.imagePath,
+                resolvedSeed: resolvedWatermark.seed,
+              )
+            : null,
+        'maxConcurrent': maxConcurrent,
+        'debugLogging': debugLogging,
+      });
 
-    if (response == null) {
-      return <Result>[];
+      if (response == null) {
+        return <Result>[];
+      }
+      return response
+          .map(
+            (dynamic e) => _resultFromMap(
+              Map<String, dynamic>.from(e as Map<dynamic, dynamic>),
+            ),
+          )
+          .toList();
+    } finally {
+      await resolvedWatermark?.dispose();
     }
-    return response
-        .map(
-          (dynamic e) => _resultFromMap(
-            Map<String, dynamic>.from(e as Map<dynamic, dynamic>),
-          ),
-        )
-        .toList();
   }
 
   /// Builds a [Result] from a native result map. Shared by the [compressVideos]
@@ -693,6 +726,7 @@ class LightCompressor {
   ///   moved or saved elsewhere (e.g. via `saveInGallery`) will be removed.
   ///   Call this only after you have copied/consumed the compressed file.
   Future<void> clearCache() async {
+    await WatermarkRasterizer.clearOrphanedTempFiles();
     await _channel.invokeMethod<void>('clearCache');
   }
 

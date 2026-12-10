@@ -126,6 +126,50 @@ public struct LightCompressor {
     /// Represents a single video to compress.
     public struct Video {
 
+        /// Watermark overlay configuration applied during transcode.
+        public struct Watermark {
+            public let imagePath: String
+            public let positionMode: String
+            public let alignment: String
+            public let widthFraction: Double
+            public let opacity: Double
+            public let marginX: Double
+            public let marginY: Double
+            public let showDurationMs: Int?
+            public let intervalDurationMs: Int?
+            public let initialDelayMs: Int
+            public let fadeDurationMs: Int
+            public let seed: Int64
+
+            public init(
+                imagePath: String,
+                positionMode: String = "fixed",
+                alignment: String = "bottomRight",
+                widthFraction: Double = 0.25,
+                opacity: Double = 1.0,
+                marginX: Double = 0.03,
+                marginY: Double = 0.03,
+                showDurationMs: Int? = nil,
+                intervalDurationMs: Int? = nil,
+                initialDelayMs: Int = 0,
+                fadeDurationMs: Int = 0,
+                seed: Int64 = 0
+            ) {
+                self.imagePath = imagePath
+                self.positionMode = positionMode
+                self.alignment = alignment
+                self.widthFraction = widthFraction
+                self.opacity = opacity
+                self.marginX = marginX
+                self.marginY = marginY
+                self.showDurationMs = showDurationMs
+                self.intervalDurationMs = intervalDurationMs
+                self.initialDelayMs = initialDelayMs
+                self.fadeDurationMs = fadeDurationMs
+                self.seed = seed
+            }
+        }
+
         /// Per-video compression settings.
         public struct Configuration {
             public let quality: VideoQuality
@@ -154,6 +198,8 @@ public struct LightCompressor {
             // Opt-in structured debug logging (paths reduced to base
             // names). Off by default.
             public let debugLogging: Bool
+            // Optional static or scheduled/random watermark burned into frames.
+            public let watermark: Watermark?
 
             public init(
                 quality: VideoQuality = .medium,
@@ -176,7 +222,8 @@ public struct LightCompressor {
                 contrast: Double? = nil,
                 saturation: Double? = nil,
                 maxConcurrent: Int? = nil,
-                debugLogging: Bool = false
+                debugLogging: Bool = false,
+                watermark: Watermark? = nil
             ) {
                 self.quality = quality
                 self.isMinBitrateCheckEnabled = isMinBitrateCheckEnabled
@@ -199,6 +246,7 @@ public struct LightCompressor {
                 self.saturation = saturation
                 self.maxConcurrent = maxConcurrent
                 self.debugLogging = debugLogging
+                self.watermark = watermark
             }
         }
 
@@ -244,7 +292,8 @@ public struct LightCompressor {
     public static func clearCache() throws {
         let tempDir = NSTemporaryDirectory()
         let files = try FileManager.default.contentsOfDirectory(atPath: tempDir)
-        for file in files where file.hasSuffix(".mp4") || file.hasSuffix(".jpg") {
+        for file in files where file.hasSuffix(".mp4") || file.hasSuffix(".jpg")
+            || (file.hasPrefix("lc_wm_") && file.hasSuffix(".png")) {
             let filePath = (tempDir as NSString).appendingPathComponent(file)
             try FileManager.default.removeItem(atPath: filePath)
         }
@@ -514,6 +563,18 @@ public struct LightCompressor {
 
             completion(.onStart)
 
+            if let wm = configuration.watermark {
+                let wmURL = URL(fileURLWithPath: wm.imagePath)
+                guard FileManager.default.fileExists(atPath: wm.imagePath),
+                      let wmImg = CIImage(contentsOf: wmURL),
+                      wmImg.extent.width > 0, wmImg.extent.height > 0 else {
+                    completion(.onFailure(index, CompressionError(
+                        title: "Watermark image is missing or unreadable.")))
+                    onDone()
+                    return
+                }
+            }
+
             let videoAsset = AVURLAsset(url: source)
 
             guard let videoTrack = videoAsset.tracks(withMediaType: .video).first else {
@@ -597,11 +658,12 @@ public struct LightCompressor {
                 frameDropEnabled ? 1.0 / Double(configuration.videoFps!) : 0.0
 
             // Keep HDR: an HDR source is written as 10-bit HEVC in its own
-            // colour when asked and possible. Colour adjustments keep the SDR
-            // path (CIColorControls in HDR is not verified).
+            // colour when asked and possible. Colour adjustments and watermarks
+            // keep the SDR path.
             let colourAdjust = configuration.brightness != nil
                 || configuration.contrast != nil || configuration.saturation != nil
-            let keepHDR = configuration.keepHdr && !colourAdjust
+            let hasWatermark = configuration.watermark != nil
+            let keepHDR = configuration.keepHdr && !colourAdjust && !hasWatermark
                 && Self.isHDR(videoTrack) && Self.colorProperties(videoTrack) != nil
                 && Self.canEncodeHDR(width: size.width, height: size.height)
 
@@ -862,6 +924,34 @@ public struct LightCompressor {
         }
         videoWriter.add(videoWriterInput)
 
+        let colourAdjust = configuration.brightness != nil
+            || configuration.contrast != nil || configuration.saturation != nil
+        var watermarkCompositor: WatermarkCompositor?
+        var pixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
+        if let watermark = configuration.watermark {
+            guard let compositor = WatermarkCompositor(
+                options: watermark,
+                storedWidth: size.width,
+                storedHeight: size.height,
+                outputTransform: outputTransform,
+                brightness: configuration.brightness,
+                contrast: configuration.contrast,
+                saturation: configuration.saturation
+            ) else {
+                onPassComplete(.failure(CompressionError(
+                    title: "Watermark image is missing or unreadable.")))
+                return
+            }
+            watermarkCompositor = compositor
+            pixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: videoWriterInput,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+                    kCVPixelBufferWidthKey as String: size.width,
+                    kCVPixelBufferHeightKey as String: size.height,
+                ])
+        }
+
         // Video reader. The output is 8-bit unless HDR is kept, so an HDR
         // source (HLG / PQ, e.g. an iPhone's Dolby Vision recording) is read
         // straight into BT.709: AVFoundation tone-maps it to SDR on the way.
@@ -880,12 +970,12 @@ public struct LightCompressor {
             videoReaderSettings[AVVideoColorPropertiesKey] =
                 Self.sdrColorProperties as AnyObject
         }
-        // Color adjust: when any color knob is set, read through a
-        // video composition that applies CIColorControls; otherwise keep the
-        // cheap track output. Identity = brightness 0, contrast 1, saturation 1.
+        // Color adjust without watermark: read through AVVideoComposition with
+        // CIColorControls. When a watermark is active, WatermarkCompositor handles
+        // both colour adjustments and watermark compositing per rendered frame on
+        // the track output (preserving preferredTransform and skipping dropped frames).
         let videoReaderOutput: AVAssetReaderOutput
-        if configuration.brightness != nil || configuration.contrast != nil
-            || configuration.saturation != nil {
+        if watermarkCompositor == nil && colourAdjust {
             let brightness = configuration.brightness ?? 0
             let contrast = configuration.contrast ?? 1
             let saturation = configuration.saturation ?? 1
@@ -1154,10 +1244,23 @@ public struct LightCompressor {
                     // Frame-rate downsampling (8b): append the frame only once
                     // its timestamp reaches the next emit point; otherwise drop
                     // it (don't append) so it never reaches the encoder.
-                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+                    let cmPts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    let pts = cmPts.seconds
                     if !frameDropEnabled || !pts.isFinite || pts >= nextEmitSeconds {
                         if frameDropEnabled { nextEmitSeconds += frameIntervalSeconds }
-                        videoWriterInput.append(sampleBuffer)
+                        if let compositor = watermarkCompositor,
+                           let adaptor = pixelBufferAdaptor {
+                            let rebasedMs = Int64(max(0.0, (pts - (trimRange?.start.seconds ?? 0.0)) * 1000.0))
+                            if let rendered = compositor.render(
+                                sampleBuffer: sampleBuffer,
+                                rebasedMs: rebasedMs,
+                                pool: adaptor.pixelBufferPool
+                            ) {
+                                adaptor.append(rendered, withPresentationTime: cmPts)
+                            }
+                        } else {
+                            videoWriterInput.append(sampleBuffer)
+                        }
                     }
                 } else {
                     // Terminal for the video phase. EVERY path below returns:
@@ -1446,5 +1549,329 @@ public struct LightCompressor {
             settings[AVVideoColorPropertiesKey] = hdrColor as AnyObject
         }
         return settings
+    }
+}
+
+/// Renders per-frame CoreImage watermarks (plus optional colour adjustments)
+/// into `CVPixelBuffer`s for `AVAssetWriterInputPixelBufferAdaptor`.
+private final class WatermarkCompositor {
+    private let options: LightCompressor.Video.Watermark
+    private let storedWidth: CGFloat
+    private let storedHeight: CGFloat
+    private let displayWidth: CGFloat
+    private let displayHeight: CGFloat
+    private let totalRotDeg: Int
+    private let wmDispW: CGFloat
+    private let wmDispH: CGFloat
+    private let boxW: CGFloat
+    private let boxH: CGFloat
+    private let rotatedWatermark: CIImage
+    private let ciContext: CIContext
+    private let rgbColorSpace: CGColorSpace
+    private let targetBounds: CGRect
+    private let brightness: Double?
+    private let contrast: Double?
+    private let saturation: Double?
+
+    private var cachedWindowIndex: Int64 = -1
+    private var prevCorner: Int = -1
+    private var prevRandU: Double = -1.0
+    private var prevRandV: Double = -1.0
+    private var cachedDx: Double = 0.0
+    private var cachedDy: Double = 0.0
+
+    init?(
+        options: LightCompressor.Video.Watermark,
+        storedWidth: Int,
+        storedHeight: Int,
+        outputTransform: CGAffineTransform,
+        brightness: Double?,
+        contrast: Double?,
+        saturation: Double?
+    ) {
+        guard storedWidth > 0, storedHeight > 0,
+              let raw = CIImage(contentsOf: URL(fileURLWithPath: options.imagePath)),
+              raw.extent.width > 0, raw.extent.height > 0 else {
+            return nil
+        }
+
+        self.options = options
+        self.storedWidth = CGFloat(storedWidth)
+        self.storedHeight = CGFloat(storedHeight)
+        self.targetBounds = CGRect(x: 0, y: 0, width: storedWidth, height: storedHeight)
+        self.brightness = brightness
+        self.contrast = contrast
+        self.saturation = saturation
+        self.ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        self.rgbColorSpace = CGColorSpaceCreateDeviceRGB()
+
+        let angle = atan2(outputTransform.b, outputTransform.a)
+        var deg = Int(round(angle * 180.0 / .pi)) % 360
+        if deg < 0 { deg += 360 }
+        self.totalRotDeg = deg
+        let quarterTurn = (deg == 90 || deg == 270)
+        self.displayWidth = quarterTurn ? self.storedHeight : self.storedWidth
+        self.displayHeight = quarterTurn ? self.storedWidth : self.storedHeight
+
+        // Compute display-space watermark size matching Android WatermarkSchedule.
+        let maxWFrac = max(0.05, 1.0 - 2.0 * options.marginX)
+        let maxHFrac = max(0.05, 1.0 - 2.0 * options.marginY)
+        var wFrac = min(max(options.widthFraction, 0.01), maxWFrac)
+        var wmW = CGFloat(wFrac) * self.displayWidth
+        var wmH = wmW * (raw.extent.height / raw.extent.width)
+        let hFrac = Double(wmH / self.displayHeight)
+        if hFrac > maxHFrac {
+            let scaleDown = CGFloat(maxHFrac / hFrac)
+            wmW *= scaleDown
+            wmH *= scaleDown
+        }
+        self.wmDispW = wmW
+        self.wmDispH = wmH
+
+        // Scale and normalize watermark origin to (0, 0).
+        let sx = wmW / raw.extent.width
+        let sy = wmH / raw.extent.height
+        let zeroed = raw.transformed(by: CGAffineTransform(
+            translationX: -raw.extent.origin.x,
+            y: -raw.extent.origin.y))
+        let scaled = zeroed.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+
+        // Counter-rotate in CoreImage (+Y up) so the watermark appears upright
+        // after `outputTransform` rotates the stored frame clockwise.
+        let rotTransform: CGAffineTransform
+        switch deg {
+        case 90:
+            rotTransform = CGAffineTransform(rotationAngle: .pi / 2.0)
+        case 180:
+            rotTransform = CGAffineTransform(rotationAngle: .pi)
+        case 270:
+            rotTransform = CGAffineTransform(rotationAngle: -.pi / 2.0)
+        default:
+            rotTransform = .identity
+        }
+        let rotated = scaled.transformed(by: rotTransform)
+        let norm = rotated.transformed(by: CGAffineTransform(
+            translationX: -rotated.extent.origin.x,
+            y: -rotated.extent.origin.y))
+        self.rotatedWatermark = norm
+        self.boxW = norm.extent.width
+        self.boxH = norm.extent.height
+    }
+
+    func render(
+        sampleBuffer: CMSampleBuffer,
+        rebasedMs: Int64,
+        pool: CVPixelBufferPool?
+    ) -> CVPixelBuffer? {
+        guard let srcBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+              let pool else {
+            return nil
+        }
+
+        var dstBuffer: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dstBuffer)
+        guard status == kCVReturnSuccess, let outBuffer = dstBuffer else {
+            return nil
+        }
+
+        var image = CIImage(cvPixelBuffer: srcBuffer)
+        let srcExt = image.extent
+        if srcExt.width != storedWidth || srcExt.height != storedHeight {
+            let zeroed = image.transformed(by: CGAffineTransform(
+                translationX: -srcExt.origin.x,
+                y: -srcExt.origin.y))
+            image = zeroed.transformed(by: CGAffineTransform(
+                scaleX: storedWidth / srcExt.width,
+                y: storedHeight / srcExt.height))
+        }
+
+        if brightness != nil || contrast != nil || saturation != nil,
+           let filter = CIFilter(name: "CIColorControls") {
+            filter.setValue(image.clampedToExtent(), forKey: kCIInputImageKey)
+            filter.setValue(brightness ?? 0.0, forKey: kCIInputBrightnessKey)
+            filter.setValue(contrast ?? 1.0, forKey: kCIInputContrastKey)
+            filter.setValue(saturation ?? 1.0, forKey: kCIInputSaturationKey)
+            if let filtered = filter.outputImage?.cropped(to: targetBounds) {
+                image = filtered
+            }
+        }
+
+        if let placement = evaluate(ptsMs: rebasedMs) {
+            var wm = rotatedWatermark
+            if placement.alpha < 1.0,
+               let alphaFilter = CIFilter(name: "CIColorMatrix") {
+                alphaFilter.setValue(wm, forKey: kCIInputImageKey)
+                alphaFilter.setValue(CIVector(x: 0, y: 0, z: 0, w: CGFloat(placement.alpha)), forKey: "inputAVector")
+                if let faded = alphaFilter.outputImage {
+                    wm = faded
+                }
+            }
+            let pos = placementToCoreImageOrigin(dx: placement.dx, dy: placement.dy)
+            let positioned = wm.transformed(by: CGAffineTransform(translationX: pos.x, y: pos.y))
+            image = positioned.composited(over: image).cropped(to: targetBounds)
+        }
+
+        ciContext.render(image, to: outBuffer, bounds: targetBounds, colorSpace: rgbColorSpace)
+        return outBuffer
+    }
+
+    private func evaluate(ptsMs: Int64) -> (dx: Double, dy: Double, alpha: Double)? {
+        let tMs = max(0, ptsMs)
+        let initialDelay = Int64(max(0, options.initialDelayMs))
+        if tMs < initialDelay { return nil }
+
+        let elapsed = tMs - initialDelay
+        let windowIndex: Int64
+        let fadeFactor: Double
+
+        if let showMs = options.showDurationMs, showMs > 0 {
+            let show = Int64(showMs)
+            let gap = Int64(max(0, options.intervalDurationMs ?? 0))
+            let cycle = show + gap
+            windowIndex = elapsed / cycle
+            let posInCycle = elapsed % cycle
+            if posInCycle >= show { return nil }
+
+            if options.fadeDurationMs > 0 {
+                let effectiveFade = Double(max(1, min(Int64(options.fadeDurationMs), show / 2)))
+                let fadeIn = min(1.0, Double(posInCycle) / effectiveFade)
+                let fadeOut = min(1.0, Double(show - posInCycle) / effectiveFade)
+                fadeFactor = min(fadeIn, fadeOut)
+            } else {
+                fadeFactor = 1.0
+            }
+        } else {
+            if let intervalMs = options.intervalDurationMs, intervalMs > 0 {
+                windowIndex = elapsed / Int64(intervalMs)
+            } else {
+                windowIndex = 0
+            }
+            if options.fadeDurationMs > 0 && elapsed < Int64(options.fadeDurationMs) {
+                fadeFactor = min(1.0, max(0.0, Double(elapsed) / Double(options.fadeDurationMs)))
+            } else {
+                fadeFactor = 1.0
+            }
+        }
+
+        if windowIndex != cachedWindowIndex {
+            updatePlacement(to: windowIndex)
+        }
+
+        let alpha = min(1.0, max(0.0, options.opacity * fadeFactor))
+        if alpha <= 0.0 { return nil }
+        return (cachedDx, cachedDy, alpha)
+    }
+
+    private func updatePlacement(to targetWindow: Int64) {
+        if targetWindow < cachedWindowIndex {
+            cachedWindowIndex = -1
+            prevCorner = -1
+            prevRandU = -1.0
+            prevRandV = -1.0
+        }
+        let start = cachedWindowIndex + 1
+        if start <= targetWindow {
+            for w in start...targetWindow {
+                let pos = computePosition(windowIndex: w)
+                cachedDx = pos.0
+                cachedDy = pos.1
+                cachedWindowIndex = w
+            }
+        }
+    }
+
+    private func computePosition(windowIndex: Int64) -> (Double, Double) {
+        let normW = Double(wmDispW / displayWidth)
+        let normH = Double(wmDispH / displayHeight)
+        let minX = options.marginX
+        let maxX = max(minX, 1.0 - options.marginX - normW)
+        let minY = options.marginY
+        let maxY = max(minY, 1.0 - options.marginY - normH)
+        let spanX = max(0.0, maxX - minX)
+        let spanY = max(0.0, maxY - minY)
+
+        switch options.positionMode {
+        case "randomCorner":
+            var corner = min(3, max(0, Int(nextUnit(windowIndex: windowIndex, salt: 0) * 4.0)))
+            if corner == prevCorner {
+                let step = 1 + min(2, max(0, Int(nextUnit(windowIndex: windowIndex, salt: 1) * 3.0)))
+                corner = (corner + step) % 4
+            }
+            prevCorner = corner
+            switch corner {
+            case 0: return (minX, minY)
+            case 1: return (maxX, minY)
+            case 2: return (minX, maxY)
+            default: return (maxX, maxY)
+            }
+
+        case "randomEverywhere":
+            var u = nextUnit(windowIndex: windowIndex, salt: 0)
+            var v = nextUnit(windowIndex: windowIndex, salt: 1)
+            if prevRandU >= 0.0 && (spanX > 0.05 || spanY > 0.05) {
+                for attempt in 1...4 {
+                    if abs(u - prevRandU) >= 0.20 || abs(v - prevRandV) >= 0.20 { break }
+                    u = nextUnit(windowIndex: windowIndex, salt: attempt * 2)
+                    v = nextUnit(windowIndex: windowIndex, salt: attempt * 2 + 1)
+                }
+            }
+            prevRandU = u
+            prevRandV = v
+            return (minX + u * spanX, minY + v * spanY)
+
+        default:
+            let x: Double
+            switch options.alignment {
+            case "topLeft", "centerLeft", "bottomLeft":
+                x = minX
+            case "topCenter", "center", "bottomCenter":
+                x = (1.0 - normW) * 0.5
+            default:
+                x = maxX
+            }
+            let y: Double
+            switch options.alignment {
+            case "topLeft", "topCenter", "topRight":
+                y = minY
+            case "centerLeft", "center", "centerRight":
+                y = (1.0 - normH) * 0.5
+            default:
+                y = maxY
+            }
+            return (min(maxX, max(minX, x)), min(maxY, max(minY, y)))
+        }
+    }
+
+    private func placementToCoreImageOrigin(dx: Double, dy: Double) -> CGPoint {
+        let dispPxX = CGFloat(dx) * displayWidth
+        let dispPxY = CGFloat(dy) * displayHeight
+        let sx: CGFloat
+        let sy: CGFloat
+        switch totalRotDeg {
+        case 90:
+            sx = dispPxY
+            sy = storedHeight - dispPxX - boxH
+        case 180:
+            sx = storedWidth - dispPxX - boxW
+            sy = storedHeight - dispPxY - boxH
+        case 270:
+            sx = storedWidth - dispPxY - boxW
+            sy = dispPxX
+        default:
+            sx = dispPxX
+            sy = dispPxY
+        }
+        return CGPoint(x: sx, y: storedHeight - sy - boxH)
+    }
+
+    private func nextUnit(windowIndex: Int64, salt: Int) -> Double {
+        var z = UInt64(bitPattern: options.seed)
+            &+ UInt64(bitPattern: windowIndex) &* 0x9e3779b97f4a7c15
+            &+ UInt64(bitPattern: Int64(salt)) &* 0xb4ed4c08b2ca96ff
+        z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+        z = z ^ (z >> 31)
+        let positive = Double((z >> 40) & 0xFFFFFF)
+        return positive / 16777216.0
     }
 }

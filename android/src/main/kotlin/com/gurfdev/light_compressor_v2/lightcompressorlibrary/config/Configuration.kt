@@ -55,6 +55,8 @@ data class Configuration(
     // Opt-in structured debug logging. Paths are reduced to base
     // names in the logs. Off by default.
     var debugLogging: Boolean = false,
+    // Optional static or scheduled/random watermark burned into the frames.
+    var watermark: WatermarkOptions? = null,
 ) {
     @Deprecated("Use VideoResizer to override the output video dimensions.", ReplaceWith("Configuration(quality, isMinBitrateCheckEnabled, videoBitrateInMbps, disableAudio, resizer = if (keepOriginalResolution) null else VideoResizer.auto, videoNames)"))
     constructor(
@@ -85,6 +87,22 @@ private fun getVideoResizer(keepOriginalResolution: Boolean, videoHeight: Double
     } else {
         VideoResizer.auto
     }
+
+/** Options for burning an image watermark onto the compressed video frames. */
+data class WatermarkOptions(
+    val imagePath: String,
+    val positionMode: String = "fixed",
+    val alignment: String = "bottomRight",
+    val widthFraction: Float = 0.25f,
+    val opacity: Float = 1.0f,
+    val marginX: Float = 0.03f,
+    val marginY: Float = 0.03f,
+    val showDurationMs: Long? = null,
+    val intervalDurationMs: Long? = null,
+    val initialDelayMs: Long = 0L,
+    val fadeDurationMs: Long = 0L,
+    val seed: Long = 0L,
+)
 
 interface StorageConfiguration {
     fun createFileToSave(
