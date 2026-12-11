@@ -1476,6 +1476,49 @@ void main() {
       expect(args['videoFps'], 24);
     });
 
+    test('getCompressionEstimate forwards videoFps', () async {
+      estimateResponse = <String, dynamic>{'outputWidth': 1280};
+
+      await compressor.getCompressionEstimate(
+        '/path/to/input.mp4',
+        videoQuality: VideoQuality.medium,
+        videoFps: 15,
+      );
+
+      expect(log.last.method, 'getCompressionEstimate');
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args['videoFps'], 15);
+    });
+
+    test('getCompressionEstimate sends a null videoFps when not requested',
+        () async {
+      estimateResponse = <String, dynamic>{'outputWidth': 1280};
+
+      await compressor.getCompressionEstimate(
+        '/path/to/input.mp4',
+        videoQuality: VideoQuality.medium,
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args.containsKey('videoFps'), isTrue);
+      expect(args['videoFps'], isNull);
+    });
+
+    test('getCompressionEstimate rejects a non-positive videoFps', () async {
+      for (final int bad in <int>[0, -1]) {
+        await expectLater(
+          compressor.getCompressionEstimate(
+            '/a.mp4',
+            videoQuality: VideoQuality.medium,
+            videoFps: bad,
+          ),
+          throwsA(isA<AssertionError>()),
+          reason: 'videoFps: $bad must be rejected',
+        );
+      }
+      expect(log, isEmpty);
+    });
+
     // --- Phase 8d: two-pass encoding ---
 
     test('compressVideo forwards twoPass=true', () async {

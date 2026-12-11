@@ -430,6 +430,7 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
         let keepOriginalResolution = (args["keepOriginalResolution"] as? Bool) ?? false
         let disableAudio = (args["disableAudio"] as? Bool) ?? false
         let videoBitrateInMbps = (args["videoBitrateInMbps"] as? NSNumber)?.doubleValue
+        let videoFps = args["videoFps"] as? Int
         let videoWidth = args["videoWidth"] as? Int
         let videoHeight = args["videoHeight"] as? Int
         let videoSize: CGSize? = videoWidth != nil && videoHeight != nil
@@ -443,6 +444,7 @@ public class LightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandle
                     keepOriginalResolution: keepOriginalResolution,
                     videoSize: videoSize,
                     videoBitrateInMbps: videoBitrateInMbps,
+                    videoFps: videoFps,
                     disableAudio: disableAudio)
                 DispatchQueue.main.async { result(estimate) }
             } catch {

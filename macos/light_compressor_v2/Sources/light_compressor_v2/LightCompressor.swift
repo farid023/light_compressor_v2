@@ -456,6 +456,12 @@ public struct LightCompressor {
     /// transcoding it, reusing the same bitrate and resize math as
     /// `compressVideo`. The figures are approximate.
     ///
+    /// [videoFps] is the compression's requested output frame rate. It is
+    /// accepted so the estimate takes the same options on every platform, but
+    /// changes none of the figures here: the output size and the bitrate don't
+    /// depend on the frame rate on Apple (there are no per-rate size limits to
+    /// fit, and the preset scales the source's bitrate).
+    ///
     /// - Returns: a dictionary matching the keys parsed by `CompressionEstimate`.
     /// - Throws: [MediaError.notFound] or [MediaError.unreadable].
     func estimate(
@@ -464,6 +470,7 @@ public struct LightCompressor {
         keepOriginalResolution: Bool,
         videoSize: CGSize?,
         videoBitrateInMbps: Double?,
+        videoFps: Int?,
         disableAudio: Bool
     ) throws -> [String: Any] {
         guard FileManager.default.fileExists(atPath: path) else {
