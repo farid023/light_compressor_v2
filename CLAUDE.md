@@ -107,6 +107,17 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   **never** touch an `AVAssetReader` from its own thread — cancelling a reader
   during an in-flight `copyNextSampleBuffer` crashes — so the loops wind down on
   their own queues (`abandonIfStalled`).
+- **Native objects are released on every path (Android).** A `MediaExtractor`,
+  `MediaMetadataRetriever`, `MediaCodec`, EGL context or `SurfaceTexture` left
+  to the GC keeps its descriptors, codec instance or buffers until a finalizer
+  runs — and a hardware codec instance is scarce. Each one is released in a
+  `finally` that covers the early failure returns, exceptions and cancels too;
+  one owned by two paths (`start()` releases the pass's extractor once it is
+  drained, `compressVideo`'s `finally` on every other exit) goes through
+  `ReleaseOnce`, so the second call is a no-op. A constructor or factory that
+  fails partway (`InputSurface`, `OutputSurface`, `prepareEncoder` /
+  `prepareDecoder`) releases what it made before rethrowing, since no caller
+  ever gets the object.
 - **Output size never distorts the picture.** Android rounds each side to the
   encoder's own alignment (`alignOutputSize`, at least even) and falls back to
   multiples of 16 only when the encoder rejects that size; Apple's presets use one
@@ -179,10 +190,12 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   Dart's `File` cannot stat, so Dart prefers the native `originalSize` /
   `compressedSize` and only falls back to reading the file when they are absent.
 - **Target size is a ceiling with a floor.** `targetSizeMb` makes the natives
-  solve for a bitrate, but never below ~2 Mbps (`MIN_BITRATE`); when that floor
-  forces a larger output, `OnSuccess.targetSizeMet` is `false`. The real size is
-  always in `compressedSize`. Precedence: explicit `videoBitrateInMbps` >
-  `targetSizeMb` > quality preset.
+  solve for a bitrate, but never below a flat 2 Mbps (`MIN_BITRATE`, the same at
+  every output resolution — or the source's bitrate, when that is lower) and
+  never above the source's bitrate; when that floor forces a larger output,
+  `OnSuccess.targetSizeMet` is `false`. The real size is always in
+  `compressedSize`. Precedence: explicit `videoBitrateInMbps` > `targetSizeMb` >
+  quality preset.
 - **Two-pass never enlarges.** `twoPass` runs a corrective second pass only when
   pass 1 *overshoots* the target by >10% (and the target was reachable); an
   undershoot is kept as-is, and a failed/cancelled pass 2 discards its temp and
@@ -424,14 +437,16 @@ a vendored fork of the LightCompressor library:
   output; see the invariant above), `FreeSpace.kt` (the free-space
   need/decision/message and the volume grouping, plus the `StatFs` read).
   `NumbersUtils.kt` also has `encodedFrameRate` and `fitOutputSize` (the
-  frame-rate step-down). `TerminalReport.kt` (next to `VideoCompressor.kt`) is
-  the exactly-once terminal-callback guard.
+  frame-rate step-down). `ReleaseOnce.kt` releases a native object at most
+  once (see the invariant above). `TerminalReport.kt` (next to
+  `VideoCompressor.kt`) is the exactly-once terminal-callback guard.
 - **Unit tests** — [`android/src/test/kotlin/`](android/src/test/kotlin/) (JUnit,
   test-only dependency): the pure logic above — levels, output size, the stall
   watchdog, failure text, the thumbnail frame picker, the terminal report
   (including a job cancelled before it is dispatched), the faststart rewrite
   (synthetic MP4 layouts: `stco` / `co64`, `largesize` boxes, already-faststart
-  and malformed input), the frame-rate step-down and the free-space decision.
+  and malformed input), the frame-rate step-down, the free-space decision and
+  the release-once guard.
   Run through the example app's Gradle (see Common commands).
 - [`CompressionInterface.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/CompressionInterface.kt)
   — the threading-annotated `CompressionListener` and the `CompressionErrorType`

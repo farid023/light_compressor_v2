@@ -17,8 +17,9 @@ data class Result(
      *  H.264 when the device has no hardware HEVC encoder. */
     val videoFormat: String = "h264",
     /** Whether a requested target output size was achievable: true when no
-     *  target was set or the solved bitrate met it; false when the resolution
-     *  floor forced a larger output. */
+     *  target was set or the solved bitrate met it; false when the bitrate
+     *  floor (2 Mbps, or the source's bitrate when lower) forced a larger
+     *  output. */
     val targetSizeMet: Boolean = true,
     /** Number of encode passes actually run (1 or 2). 2 only when two-pass was
      *  requested and the first pass overshot the target. */

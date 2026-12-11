@@ -645,8 +645,8 @@ public struct LightCompressor {
 
             // Choose the target video bitrate. Precedence: an explicit
             // videoBitrateInMbps wins; else a requested target output size is
-            // solved for (computed after `size` so the floor scales to the
-            // output resolution); else the quality preset is used.
+            // solved for (see solveTargetBitrate); else the quality preset is
+            // used.
             var targetSizeMet = true
             let newBitrate: Int
             if let mbps = configuration.videoBitrateInMbps {
@@ -1379,8 +1379,9 @@ public struct LightCompressor {
 
     /// Solves for the video bitrate (bps) that lands the output at/under
     /// [targetSizeBytes], reserving room for audio (a 128 kbps estimate) + ~3%
-    /// container overhead, then clamps to a resolution-scaled floor (so HD is
-    /// not crushed) capped at the source bitrate (never upscale). `met` is false
+    /// container overhead, then clamps it between a flat floor — MIN_BITRATE
+    /// (2 Mbps) whatever the output resolution, or the source bitrate when
+    /// that is lower — and the source bitrate (never upscale). `met` is false
     /// when the floor forced the output above the requested size.
     private func solveTargetBitrate(
         targetSizeBytes: Int,

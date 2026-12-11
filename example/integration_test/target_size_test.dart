@@ -34,7 +34,7 @@ void main() {
       expect(originalBytes, greaterThan(0));
 
       // Aim for ~70% of the original — a gentle reduction most clips can hit
-      // above the resolution floor.
+      // above the 2 Mbps bitrate floor.
       final int targetMb =
           (originalBytes * 0.7 / 1000000).ceil().clamp(1, 4096);
       final int targetBytes = targetMb * 1000 * 1000;
@@ -74,7 +74,7 @@ void main() {
     ) async {
       if (source == null) return markTestSkipped(kNoClipSkipReason);
 
-      // 1 MB is below the resolution floor for any non-trivial clip: the
+      // 1 MB is below the 2 Mbps bitrate floor for any non-trivial clip: the
       // compressor must proceed at the floor and produce a valid output rather
       // than fail. (targetSizeMet may be false here — that is the signal.)
       final Result result = await compressor.compressVideo(

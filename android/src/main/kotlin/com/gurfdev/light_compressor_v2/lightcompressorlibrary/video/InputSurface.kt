@@ -17,7 +17,16 @@ class InputSurface(surface: Surface?) {
             throw NullPointerException()
         }
         mSurface = surface
-        eglSetup()
+        try {
+            eglSetup()
+        } catch (e: Exception) {
+            // The constructor never returns, so no caller can release what
+            // eglSetup() made before it failed — and an EGL context is not
+            // reclaimed by the GC. The surface is ours to release, as in
+            // release().
+            try { release() } catch (ignored: Exception) {}
+            throw e
+        }
     }
 
     private fun eglSetup() {
@@ -75,17 +84,27 @@ class InputSurface(surface: Surface?) {
         }
     }
 
+    /**
+     * Destroys the EGL surface and context and releases the surface. Safe on
+     * a partly set up instance (only what was created is destroyed) and when
+     * called again.
+     */
     fun release() {
-        if (EGL14.eglGetCurrentContext() == mEGLContext) {
-            EGL14.eglMakeCurrent(
-                mEGLDisplay,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_SURFACE,
-                EGL14.EGL_NO_CONTEXT
-            )
+        val display = mEGLDisplay
+        if (display != null && display != EGL14.EGL_NO_DISPLAY) {
+            val context = mEGLContext?.takeIf { it != EGL14.EGL_NO_CONTEXT }
+            val eglSurface = mEGLSurface?.takeIf { it != EGL14.EGL_NO_SURFACE }
+            if (context != null && EGL14.eglGetCurrentContext() == context) {
+                EGL14.eglMakeCurrent(
+                    display,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_CONTEXT
+                )
+            }
+            if (eglSurface != null) EGL14.eglDestroySurface(display, eglSurface)
+            if (context != null) EGL14.eglDestroyContext(display, context)
         }
-        EGL14.eglDestroySurface(mEGLDisplay, mEGLSurface)
-        EGL14.eglDestroyContext(mEGLDisplay, mEGLContext)
 
         mSurface?.release()
 
