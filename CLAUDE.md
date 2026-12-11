@@ -117,8 +117,11 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   a 4K30 encoder — `fitOutputSize` steps it down in 5% steps, one scale for both
   sides, re-aligned, to half the target at most; if even half fails the aligned
   target is kept (the encoder may still cope). The estimate uses the same
-  `encoderOutputSize` (with the requested codec and the source's rate), so its
-  size matches. Apple has no per-rate limits to query; VideoToolbox picks the level.
+  `encoderOutputSize` (with the requested codec and the same encoded rate — it
+  takes a `videoFps` too), so its size matches when given the compression's
+  `videoFps`; nothing else in it depends on the rate. Apple has no per-rate limits
+  to query; VideoToolbox picks the level (its estimate accepts `videoFps` but
+  doesn't use it).
 - **The declared codec level is the lowest that fits** the output's size, frame
   rate and bitrate (`CodecLevels.kt`, H.264 Table A-1 / HEVC Table A.8), taken from
   the encoder that actually runs (`CompressorUtils.defaultEncoderCapabilities`) —
@@ -316,7 +319,8 @@ encodes/decodes the channel contract.
   (`videoName`, `isMinBitrateCheckEnabled`, `saveAt`, `videoFormat`, `hdrMode`
   (`"toSdr"`/`"keep"`), `background`,
   the output-control keys `targetSizeBytes` / `videoFps` / `audioBitrate` /
-  `audioSampleRate` / `twoPass` / `faststart`, the nested `edit` map
+  `audioSampleRate` / `twoPass` / `faststart` (`videoFps` is also read by
+  `getCompressionEstimate`), the nested `edit` map
   (`trimStartMs` / `trimEndMs` / `rotationDegrees`), the batch-only
   `maxConcurrent`, the opt-in `debugLogging`, and the thumbnail keys
   `positionInMs` / `quality` / `exact` (top-level for `getVideoThumbnail`, per
@@ -625,7 +629,8 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — the checks before writing: an output that clearly can't fit fails at once as
     an `OnFailure` (alone and in a batch; iOS/macOS only — Android caps the bitrate
     it would take to need more space than a device has), and the estimate's output
-    size equals the real output's (H.264/H.265, auto resize and original size).
+    size equals the real output's (H.264/H.265, auto resize and original size,
+    and at a lower `videoFps`).
   - [`integration_test/background_test.dart`](example/integration_test/background_test.dart)
     — `BackgroundConfig`: a background compression that fails at once (and
     one right after a successful run) must not crash the app — on Android
