@@ -107,6 +107,17 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   **never** touch an `AVAssetReader` from its own thread — cancelling a reader
   during an in-flight `copyNextSampleBuffer` crashes — so the loops wind down on
   their own queues (`abandonIfStalled`).
+- **Native objects are released on every path (Android).** A `MediaExtractor`,
+  `MediaMetadataRetriever`, `MediaCodec`, EGL context or `SurfaceTexture` left
+  to the GC keeps its descriptors, codec instance or buffers until a finalizer
+  runs — and a hardware codec instance is scarce. Each one is released in a
+  `finally` that covers the early failure returns, exceptions and cancels too;
+  one owned by two paths (`start()` releases the pass's extractor once it is
+  drained, `compressVideo`'s `finally` on every other exit) goes through
+  `ReleaseOnce`, so the second call is a no-op. A constructor or factory that
+  fails partway (`InputSurface`, `OutputSurface`, `prepareEncoder` /
+  `prepareDecoder`) releases what it made before rethrowing, since no caller
+  ever gets the object.
 - **Output size never distorts the picture.** Android rounds each side to the
   encoder's own alignment (`alignOutputSize`, at least even) and falls back to
   multiples of 16 only when the encoder rejects that size; Apple's presets use one
@@ -117,8 +128,11 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   a 4K30 encoder — `fitOutputSize` steps it down in 5% steps, one scale for both
   sides, re-aligned, to half the target at most; if even half fails the aligned
   target is kept (the encoder may still cope). The estimate uses the same
-  `encoderOutputSize` (with the requested codec and the source's rate), so its
-  size matches. Apple has no per-rate limits to query; VideoToolbox picks the level.
+  `encoderOutputSize` (with the requested codec and the same encoded rate — it
+  takes a `videoFps` too), so its size matches when given the compression's
+  `videoFps`; nothing else in it depends on the rate. Apple has no per-rate limits
+  to query; VideoToolbox picks the level (its estimate accepts `videoFps` but
+  doesn't use it).
 - **The declared codec level is the lowest that fits** the output's size, frame
   rate and bitrate (`CodecLevels.kt`, H.264 Table A-1 / HEVC Table A.8), taken from
   the encoder that actually runs (`CompressorUtils.defaultEncoderCapabilities`) —
@@ -179,10 +193,12 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   Dart's `File` cannot stat, so Dart prefers the native `originalSize` /
   `compressedSize` and only falls back to reading the file when they are absent.
 - **Target size is a ceiling with a floor.** `targetSizeMb` makes the natives
-  solve for a bitrate, but never below ~2 Mbps (`MIN_BITRATE`); when that floor
-  forces a larger output, `OnSuccess.targetSizeMet` is `false`. The real size is
-  always in `compressedSize`. Precedence: explicit `videoBitrateInMbps` >
-  `targetSizeMb` > quality preset.
+  solve for a bitrate, but never below a flat 2 Mbps (`MIN_BITRATE`, the same at
+  every output resolution — or the source's bitrate, when that is lower) and
+  never above the source's bitrate; when that floor forces a larger output,
+  `OnSuccess.targetSizeMet` is `false`. The real size is always in
+  `compressedSize`. Precedence: explicit `videoBitrateInMbps` > `targetSizeMb` >
+  quality preset.
 - **Two-pass never enlarges.** `twoPass` runs a corrective second pass only when
   pass 1 *overshoots* the target by >10% (and the target was reachable); an
   undershoot is kept as-is, and a failed/cancelled pass 2 discards its temp and
@@ -316,7 +332,8 @@ encodes/decodes the channel contract.
   (`videoName`, `isMinBitrateCheckEnabled`, `saveAt`, `videoFormat`, `hdrMode`
   (`"toSdr"`/`"keep"`), `background`,
   the output-control keys `targetSizeBytes` / `videoFps` / `audioBitrate` /
-  `audioSampleRate` / `twoPass` / `faststart`, the nested `edit` map
+  `audioSampleRate` / `twoPass` / `faststart` (`videoFps` is also read by
+  `getCompressionEstimate`), the nested `edit` map
   (`trimStartMs` / `trimEndMs` / `rotationDegrees`), the batch-only
   `maxConcurrent`, the opt-in `debugLogging`, and the thumbnail keys
   `positionInMs` / `quality` / `exact` (top-level for `getVideoThumbnail`, per
@@ -424,14 +441,16 @@ a vendored fork of the LightCompressor library:
   output; see the invariant above), `FreeSpace.kt` (the free-space
   need/decision/message and the volume grouping, plus the `StatFs` read).
   `NumbersUtils.kt` also has `encodedFrameRate` and `fitOutputSize` (the
-  frame-rate step-down). `TerminalReport.kt` (next to `VideoCompressor.kt`) is
-  the exactly-once terminal-callback guard.
+  frame-rate step-down). `ReleaseOnce.kt` releases a native object at most
+  once (see the invariant above). `TerminalReport.kt` (next to
+  `VideoCompressor.kt`) is the exactly-once terminal-callback guard.
 - **Unit tests** — [`android/src/test/kotlin/`](android/src/test/kotlin/) (JUnit,
   test-only dependency): the pure logic above — levels, output size, the stall
   watchdog, failure text, the thumbnail frame picker, the terminal report
   (including a job cancelled before it is dispatched), the faststart rewrite
   (synthetic MP4 layouts: `stco` / `co64`, `largesize` boxes, already-faststart
-  and malformed input), the frame-rate step-down and the free-space decision.
+  and malformed input), the frame-rate step-down, the free-space decision and
+  the release-once guard.
   Run through the example app's Gradle (see Common commands).
 - [`CompressionInterface.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/CompressionInterface.kt)
   — the threading-annotated `CompressionListener` and the `CompressionErrorType`
@@ -586,7 +605,12 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — `faststart`: `moov` precedes `mdat` in the output (top-level boxes read by
     `readMp4TopLevelBoxes` / `expectFaststart`), `compressedSize` matches the
     final file and the video still decodes — single, with audio, after a
-    two-pass run, and for every video of a batch.
+    two-pass run, and for every video of a batch. The short clips' Android
+    output already has `moov` up front (it fits the box `MediaMuxer` reserves
+    after `ftyp`), so `sample_long.mp4` covers the real rewrite: without the
+    option its output must have `moov` after `mdat` (asserted, so a too-short
+    fixture fails instead of passing vacuously); with it, the output is
+    faststart, keeps the source's duration and decodes near its end.
   - [`integration_test/edit_test.dart`](example/integration_test/edit_test.dart)
     — the native editing: trim yields an output of ~the requested length (and
     shorter than the source), a 90° rotate swaps the displayed dims vs an
@@ -625,7 +649,8 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — the checks before writing: an output that clearly can't fit fails at once as
     an `OnFailure` (alone and in a batch; iOS/macOS only — Android caps the bitrate
     it would take to need more space than a device has), and the estimate's output
-    size equals the real output's (H.264/H.265, auto resize and original size).
+    size equals the real output's (H.264/H.265, auto resize and original size,
+    and at a lower `videoFps`).
   - [`integration_test/background_test.dart`](example/integration_test/background_test.dart)
     — `BackgroundConfig`: a background compression that fails at once (and
     one right after a successful run) must not crash the app — on Android
@@ -645,7 +670,10 @@ The demo app is also the only place the native pipeline runs end-to-end.
     carry what it lacks — `sample_audio.mp4` (AAC), `sample_audio_only.mp4`
     (one second of that AAC with no video track), `sample_pcm.mov` (PCM audio),
     `sample_hdr.mp4` (HLG + Dolby Vision 8.4), `sample_hdr_pq.mp4` (PQ /
-    HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC) and
+    HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC),
+    `sample_long.mp4` (60 s of drawn 320×240 H.264, ~180 KB, 1800 frames —
+    enough that `MediaMuxer` writes its `moov` last; `tools/make_long_clip.swift`
+    explains the numbers) and
     the Matroska clips `sample_h264.mkv`, `sample_hevc_hdr.mkv`,
     `sample_hevc_pq.mkv` and `sample_unsupported.mkv` (each with different
     Matroska features; `tools/make_mkv.swift` lists the commands). All but

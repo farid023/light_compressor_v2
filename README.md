@@ -58,7 +58,7 @@ Add the dependency:
 
 ```yaml
 dependencies:
-  light_compressor_v2: ^1.14.0
+  light_compressor_v2: ^1.15.0
 ```
 
 ```bash
@@ -280,8 +280,9 @@ final Result result = await compressor.compressVideo(
 );
 
 if (result is OnSuccess && !result.targetSizeMet) {
-  // The target was below the quality floor for this resolution; the output is
-  // larger than requested. (A future release may auto-drop resolution to fit.)
+  // The target needed a video bitrate below the 2 Mbps floor (or the source's
+  // bitrate, if lower); the output is larger than requested. (A future release
+  // may auto-drop resolution to fit.)
 }
 ```
 
@@ -492,9 +493,10 @@ try {
   the output's frame rate — a 4K60 source kept at its resolution on an encoder that
   does 4K only at 30 fps, or 240 fps slow motion — the size is stepped down, keeping
   the aspect ratio, until the encoder takes it (to half the size at most; beyond
-  that it is left as it was). `getCompressionEstimate` reports the same size.
-  Lower the rate with `videoFps` to keep more resolution. iOS/macOS have no such
-  per-rate limits to check: VideoToolbox encodes the size it is given.
+  that it is left as it was). `getCompressionEstimate` reports the same size when
+  given the same `videoFps`. Lower the rate with `videoFps` to keep more
+  resolution. iOS/macOS have no such per-rate limits to check: VideoToolbox
+  encodes the size it is given.
 - **Audio re-encode spills to disk, not RAM (Android).** Passing an `AudioConfig`
   makes Android buffer the encoded audio to a temp file and stream it into the muxer
   (needed because `MediaMuxer` wants the audio format before it starts), so memory
@@ -568,7 +570,7 @@ try {
 | `videoQuality` | `VideoQuality` | ✅ | — | Quality preset: `very_low`, `low`, `medium`, `high`, `very_high`. |
 | `android` | `AndroidConfig` | ✅ | — | Android-specific storage configuration. |
 | `ios` | `IOSConfig` | ✅ | — | iOS/macOS-specific storage configuration. |
-| `video` | `Video` | ✅ | — | Output video configuration (name, resolution, bitrate). |
+| `video` | `Video` | ✅ | — | Output video configuration (name, resolution, bitrate or target size, frame rate, two-pass, faststart). See [`Video`](#video). |
 | `isMinBitrateCheckEnabled` | `bool` | | `true` | Skip compression when source bitrate is below 2 Mbps. |
 | `disableAudio` | `bool?` | | `false` | Strip the audio track from the output. |
 | `videoFormat` | `VideoFormat` | | `h264` | Output codec: `h264` or `h265` (HEVC). Falls back to H.264 when HEVC isn't supported. See [`VideoFormat`](#videoformat). |
@@ -592,6 +594,7 @@ try {
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the preset). |
 | `targetSizeMb` | `int?` | | `null` | Compress toward this maximum output size in MB. Mutually exclusive with `videoBitrateInMbps`. See [`Video.targetSizeMb`](#video). |
 | `videoFps` | `int?` | | `null` | Downsample the output frame rate (downsample-only). |
+| `twoPass` | `bool` | | `false` | Two-pass encoding toward `targetSizeMb` for every video: a corrective second pass runs only when the first overshoots. Ignored without `targetSizeMb`. See [`Video.twoPass`](#video). |
 | `faststart` | `bool` | | `false` | Write every output with its `moov` box before the media, so it can play while still downloading. See [`Video.faststart`](#video). |
 | `disableAudio` | `bool` | | `false` | Strip the audio track from every output. |
 | `isMinBitrateCheckEnabled` | `bool` | | `true` | Skip compression when source bitrate is below 2 Mbps. |
@@ -615,6 +618,7 @@ Predicts the output **without transcoding**. The parameters mirror the ones on `
 | `keepOriginalResolution` | `bool` | | `false` | Keep source dimensions instead of downscaling. |
 | `videoWidth` / `videoHeight` | `int?` | | `null` | Custom output size (set both together). |
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the preset). |
+| `videoFps` | `int?` | | `null` | The output frame rate the compression will use, as `Video.videoFps` (downsample-only, `> 0`). On Android the output size is stepped down when the encoder can't run it at the encoded rate, so pass the same value to get the same dimensions. Doesn't change the estimate on iOS/macOS. |
 | `disableAudio` | `bool` | | `false` | Exclude the audio track from the estimate. |
 
 ### `Video`
@@ -626,8 +630,9 @@ Predicts the output **without transcoding**. The parameters mirror the ones on `
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the quality preset). |
 | `videoHeight` | `int?` | | `null` | Custom height in pixels. Must be set with `videoWidth`. |
 | `videoWidth` | `int?` | | `null` | Custom width in pixels. Must be set with `videoHeight`. |
-| `targetSizeMb` | `int?` | | `null` | Target maximum output size in MB. The compressor solves for the video bitrate (clamped to a 2 Mbps floor and the source bitrate). Mutually exclusive with `videoBitrateInMbps`; must be `> 0`. Whether it was achievable is reported by [`OnSuccess.targetSizeMet`](#result-types). Single-pass and approximate. |
+| `targetSizeMb` | `int?` | | `null` | Target maximum output size in MB. The compressor solves for the video bitrate (clamped to a 2 Mbps floor and the source bitrate). Mutually exclusive with `videoBitrateInMbps`; must be `> 0`. Whether it was achievable is reported by [`OnSuccess.targetSizeMet`](#result-types). Approximate — single-pass is usually within ~10–15%; `twoPass` lands closer. |
 | `videoFps` | `int?` | | `null` | Target output frame rate. Downsample-only — a value at or above the source rate leaves it unchanged (frames are never duplicated). Must be `> 0`. |
+| `twoPass` | `bool` | | `false` | Two-pass encoding toward `targetSizeMb`: when the first pass overshoots, encode once more at a corrected (lower) bitrate (at most two passes; an undershoot is kept). Roughly doubles the time on overshooting clips. Ignored without `targetSizeMb`. The passes run are reported by [`OnSuccess.passesUsed`](#result-types). |
 | `faststart` | `bool` | | `false` | Put the `moov` box before the media so the output can start playing while it downloads. Android rewrites the finished file once (best effort: on failure the output is kept as encoded). See [faststart](#streaming-friendly-output-faststart). |
 
 ### `VideoEdit`
@@ -638,7 +643,7 @@ Lightweight native edits applied while compressing. Passed as `edit:` to `compre
 |-----------|------|:--------:|---------|-------------|
 | `trimStartMs` | `int?` | | `null` | Start of the kept range, in milliseconds (`>= 0`). The output timeline is rebased to `0`. |
 | `trimEndMs` | `int?` | | `null` | End of the kept range, in milliseconds. Must be greater than `trimStartMs` (or `0` when no start is given). |
-| `rotationDegrees` | `int?` | | `null` | Quarter-turn applied on top of the source orientation: `0`, `90`, `180`, or `270`. Cheap container-metadata rotation — a 90°/270° turn swaps the displayed dimensions. |
+| `rotationDegrees` | `int?` | | `null` | Clockwise quarter-turn applied on top of the source orientation: `0`, `90`, `180`, or `270`. Cheap container-metadata rotation — a 90°/270° turn swaps the displayed dimensions. |
 | `brightness` | `double?` | | `null` | Brightness in `-1.0..1.0` (`0` = no change), additive. Clamped on the wire. |
 | `contrast` | `double?` | | `null` | Contrast in `0.0..2.0` (`1` = no change). Clamped on the wire. |
 | `saturation` | `double?` | | `null` | Saturation in `0.0..2.0` (`1` = no change, `0` = grayscale). Clamped on the wire. |
@@ -749,7 +754,7 @@ A pre-flight prediction. Approximate — no transcode is run.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `positionInMs` | `int` | — | Frame timecode in milliseconds (clamped to the video duration). |
+| `positionInMs` | `int` | — | Frame timecode in milliseconds. Required. Negative values become `0`; the native side clamps to the video duration. |
 | `quality` | `int` | `50` | JPEG quality, `0` (smallest) to `100` (best). |
 | `exact` | `bool` | `false` | `true`: the frame at (or nearest to) `positionInMs`, decoded from the previous keyframe (slower). `false`: the nearest keyframe (fast). |
 

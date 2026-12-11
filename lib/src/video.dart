@@ -68,9 +68,10 @@ class Video {
   /// exclusive with [videoBitrateInMbps] and must be greater than 0.
   ///
   /// The size is approximate (single-pass VBR): the result is usually within
-  /// ~10–15% of the target. A target that is physically unreachable at the
-  /// output resolution is honoured as closely as the bitrate floor allows, and
-  /// reported via `OnSuccess.targetSizeMet`.
+  /// ~10–15% of the target. The solved video bitrate never goes below a floor
+  /// of 2 Mbps (or the source's bitrate when that is lower), whatever the
+  /// output resolution: a target that would need less is encoded at the floor
+  /// instead, and reported via `OnSuccess.targetSizeMet`.
   final int? targetSizeMb;
 
   /// A target output frame rate, in frames per second.

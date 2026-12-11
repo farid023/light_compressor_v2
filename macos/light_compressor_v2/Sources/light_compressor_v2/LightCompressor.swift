@@ -456,6 +456,12 @@ public struct LightCompressor {
     /// transcoding it, reusing the same bitrate and resize math as
     /// `compressVideo`. The figures are approximate.
     ///
+    /// [videoFps] is the compression's requested output frame rate. It is
+    /// accepted so the estimate takes the same options on every platform, but
+    /// changes none of the figures here: the output size and the bitrate don't
+    /// depend on the frame rate on Apple (there are no per-rate size limits to
+    /// fit, and the preset scales the source's bitrate).
+    ///
     /// - Returns: a dictionary matching the keys parsed by `CompressionEstimate`.
     /// - Throws: [MediaError.notFound] or [MediaError.unreadable].
     func estimate(
@@ -464,6 +470,7 @@ public struct LightCompressor {
         keepOriginalResolution: Bool,
         videoSize: CGSize?,
         videoBitrateInMbps: Double?,
+        videoFps: Int?,
         disableAudio: Bool
     ) throws -> [String: Any] {
         guard FileManager.default.fileExists(atPath: path) else {
@@ -645,8 +652,8 @@ public struct LightCompressor {
 
             // Choose the target video bitrate. Precedence: an explicit
             // videoBitrateInMbps wins; else a requested target output size is
-            // solved for (computed after `size` so the floor scales to the
-            // output resolution); else the quality preset is used.
+            // solved for (see solveTargetBitrate); else the quality preset is
+            // used.
             var targetSizeMet = true
             let newBitrate: Int
             if let mbps = configuration.videoBitrateInMbps {
@@ -1379,8 +1386,9 @@ public struct LightCompressor {
 
     /// Solves for the video bitrate (bps) that lands the output at/under
     /// [targetSizeBytes], reserving room for audio (a 128 kbps estimate) + ~3%
-    /// container overhead, then clamps to a resolution-scaled floor (so HD is
-    /// not crushed) capped at the source bitrate (never upscale). `met` is false
+    /// container overhead, then clamps it between a flat floor — MIN_BITRATE
+    /// (2 Mbps) whatever the output resolution, or the source bitrate when
+    /// that is lower — and the source bitrate (never upscale). `met` is false
     /// when the floor forced the output above the requested size.
     private func solveTargetBitrate(
         targetSizeBytes: Int,

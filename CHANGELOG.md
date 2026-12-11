@@ -1,5 +1,25 @@
 # Changelog
 
+# 1.15.0
+
+### New
+
+- **`getCompressionEstimate(videoFps:)`:** the estimate takes the same `videoFps` as the compression. On Android its output size now matches a compression whose size steps down for the frame rate; on iOS/macOS the frame rate doesn't change the estimate.
+
+### Fixed
+
+- **Android: native resources are released on every failure path.** A compression that ended early (the min-bitrate check, a missing or unreadable source, a decoder that failed to configure, an error or cancel mid-encode) could leave its `MediaExtractor`, a hardware decoder, an EGL context or a `SurfaceTexture` to the garbage collector; in a long batch that could use up the device's codec instances. Each is now released exactly once.
+- **Android: a two-pass run no longer fails when its second pass can't start.** If the source couldn't be reopened for pass 2, the whole compression failed although pass 1 had written a valid output; pass 1 is now kept, as for any failed second pass.
+
+### Docs
+
+- The target-size bitrate floor is a flat 2 Mbps (or the source's bitrate when lower), not scaled by resolution: corrected in the dartdoc, the README and the native comments.
+- The README API tables now include `twoPass` (for `compressVideos()` and `Video`), and a few descriptions match the dartdoc.
+
+### Tests
+
+- A device test now covers the Android faststart rewrite with a 60-second clip, whose `moov` `MediaMuxer` writes after the media.
+
 # 1.14.0
 
 ### New

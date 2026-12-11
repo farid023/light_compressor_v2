@@ -807,6 +807,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         val videoWidth: Int? = call.argument("videoWidth")
         val videoHeight: Int? = call.argument("videoHeight")
         val videoBitrateInMbps: Number? = call.argument("videoBitrateInMbps")
+        val videoFps: Int? = call.argument("videoFps")
         val disableAudio: Boolean = call.argument("disableAudio") ?: false
         val videoFormat = parseVideoFormat(call)
         val quality: VideoQuality = when (call.argument<String>("videoQuality")) {
@@ -850,7 +851,10 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 // turned upright on 90°/270°, then rounded to what the encoder
                 // of the requested codec (H.264 when the device has no hardware
                 // HEVC encoder, as when compressing) takes — stepped down when
-                // it can't run that size at the source's frame rate.
+                // it can't run that size at the encoded frame rate (the
+                // source's, or a lower videoFps). Nothing else here depends on
+                // the rate: the bitrate is the source's scaled by the preset, or
+                // the explicit override.
                 val rawWidth: Double
                 val rawHeight: Double
                 when {
@@ -872,7 +876,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     mime,
                     if (quarterTurn) rawHeight else rawWidth,
                     if (quarterTurn) rawWidth else rawHeight,
-                    encodedFrameRate(readVideoFrameRate(file.absolutePath), null),
+                    encodedFrameRate(readVideoFrameRate(file.absolutePath), videoFps),
                 )
 
                 // Target video bitrate — the same value compression would request.
