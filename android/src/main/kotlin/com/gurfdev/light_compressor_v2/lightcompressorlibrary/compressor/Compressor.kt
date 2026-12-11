@@ -22,6 +22,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUt
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.remapDolbyVisionForDecoding
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.setOutputFileParameters
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Mp4Faststart
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.ReleaseOnce
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.StallWatchdog
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.availableBytes
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.describeFailure
@@ -95,10 +96,6 @@ object Compressor {
         copyDirectory: File? = null,
     ): Result = withContext(Dispatchers.Default) {
 
-        val extractor = MediaExtractor()
-        // Retrieve the source's metadata to be used as input to generate new values for compression
-        val mediaMetadataRetriever = MediaMetadataRetriever()
-
         val file = File(srcUri.path ?: "")
         if (!file.exists() || file.length() == 0L) {
             return@withContext Result(
@@ -109,7 +106,25 @@ object Compressor {
             )
         }
 
+        // The native objects and descriptors below are released by the finally
+        // at the end, on every exit path: each early failure return, an
+        // exception, a cancel and success. start() releases the pass-1
+        // extractor early on its own path; ReleaseOnce makes the finally's
+        // second call a no-op.
+        val extractor = MediaExtractor()
+        val releaseExtractor = ReleaseOnce { extractor.release() }
+        // Retrieve the source's metadata to be used as input to generate new values for compression
+        val mediaMetadataRetriever = MediaMetadataRetriever()
+        val releaseRetriever = ReleaseOnce { mediaMetadataRetriever.release() }
+
         var fisRetriever: FileInputStream? = null
+        var fisExtractor: FileInputStream? = null
+        // Deleted by the finally too: the re-encoded-audio spill file.
+        var audioSpillFile: File? = null
+        // The body below is not indented under this try; its finally closes
+        // compressVideo.
+        try {
+
         try {
             fisRetriever = FileInputStream(file)
             mediaMetadataRetriever.setDataSource(fisRetriever.fd)
@@ -122,7 +137,6 @@ object Compressor {
                 mediaMetadataRetriever.setDataSource(context, srcUri)
             } catch (inner: Exception) {
                 printException(inner)
-                try { mediaMetadataRetriever.release() } catch (ignored: Exception) {}
                 return@withContext Result(
                     index,
                     success = false,
@@ -136,7 +150,6 @@ object Compressor {
         // metadata lookup return null (observed on Qualcomm/MIUI devices), which
         // breaks duration/bitrate detection. It is closed in the finally below.
 
-        var fisExtractor: FileInputStream? = null
         try {
             fisExtractor = FileInputStream(file)
             extractor.setDataSource(fisExtractor.fd)
@@ -148,8 +161,6 @@ object Compressor {
                 extractor.setDataSource(context, srcUri, null)
             } catch (inner: Exception) {
                 printException(inner)
-                try { mediaMetadataRetriever.release() } catch (ignored: Exception) {}
-                try { fisRetriever?.close() } catch (ignored: Exception) {}
                 return@withContext Result(
                     index,
                     success = false,
@@ -159,18 +170,12 @@ object Compressor {
             }
         }
         // IMPORTANT: keep fisExtractor open for the whole compression; the
-        // extractor reads samples from this fd until start() releases it.
-
-        // Hoisted out of the try so the finally can delete the re-encoded-audio
-        // spill file on every exit path (success, failure, cancel, exception).
-        var audioSpillFile: File? = null
-        try {
+        // extractor reads samples from this fd until it is released.
 
         // A file without a video track the extractor reads (audio only, or a
         // video codec it doesn't know) is unsupported. Checked first, so the
         // min-bitrate check below doesn't judge the audio's bitrate instead.
         if (findTrack(extractor, isVideo = true) < 0) {
-            try { extractor.release() } catch (ignored: Exception) {}
             return@withContext Result(
                 index,
                 success = false,
@@ -391,7 +396,6 @@ object Compressor {
             Log.d(DEBUG_TAG, "space #$index needed=$neededBytes available=${freeBytes ?: "?"}")
         }
         if (isClearlyShortOfSpace(freeBytes, neededBytes)) {
-            try { extractor.release() } catch (ignored: Exception) {}
             return@withContext Result(
                 index,
                 success = false,
@@ -457,10 +461,12 @@ object Compressor {
         }
 
         var passesUsed = 1
-        // Pass 1 reuses the extractor set up above; start() releases it.
+        // Pass 1 reuses the extractor set up above; start() releases it once it
+        // is drained, and the finally below on every other path.
         var result = start(
             index, newWidth, newHeight, destination, newBitrate,
-            configuration.disableAudio, extractor, listener, outDurationUs, rotation,
+            configuration.disableAudio, extractor, releaseExtractor, listener,
+            outDurationUs, rotation,
             outputMime, targetSizeMet, configuration.videoFps, outputFps, audioTranscode,
             trimStartUs, loopTrimEndUs,
             colorBrightness, colorContrast, colorSaturation,
@@ -484,6 +490,7 @@ object Compressor {
                 // required — start() drains and releases the one it is given.
                 val tempDest = "$destination.p2.mp4"
                 val pass2Extractor = MediaExtractor()
+                val releasePass2Extractor = ReleaseOnce { pass2Extractor.release() }
                 var pass2Fis: FileInputStream? = null
                 try {
                     try {
@@ -497,7 +504,8 @@ object Compressor {
                     }
                     val pass2 = start(
                         index, newWidth, newHeight, tempDest, adjusted,
-                        configuration.disableAudio, pass2Extractor, listener,
+                        configuration.disableAudio, pass2Extractor,
+                        releasePass2Extractor, listener,
                         outDurationUs, rotation, outputMime, targetSizeMet,
                         configuration.videoFps, outputFps, audioTranscode,
                         trimStartUs, loopTrimEndUs,
@@ -523,7 +531,8 @@ object Compressor {
                         try { File(tempDest).delete() } catch (ignored: Exception) {}
                     }
                 } finally {
-                    try { pass2Extractor.release() } catch (ignored: Exception) {}
+                    // A no-op when start() already released it.
+                    releasePass2Extractor()
                     try { pass2Fis?.close() } catch (ignored: Exception) {}
                 }
             }
@@ -562,9 +571,11 @@ object Compressor {
         return@withContext result.copy(passesUsed = passesUsed)
 
         } finally {
-            // Release metadata resources and close the file descriptors that were
+            // Release the native objects (the extractor is a no-op when start()
+            // already released it) and close the file descriptors that were
             // kept open for lazy reads during extraction/compression.
-            try { mediaMetadataRetriever.release() } catch (ignored: Exception) {}
+            releaseRetriever()
+            releaseExtractor()
             try { fisRetriever?.close() } catch (ignored: Exception) {}
             try { fisExtractor?.close() } catch (ignored: Exception) {}
             // Delete the re-encoded-audio spill file (shared across two passes).
@@ -572,6 +583,12 @@ object Compressor {
         }
     }
 
+    /**
+     * One encode pass from [extractor] into [destination]. [releaseExtractor]
+     * releases the extractor once it is drained, before the muxer stops; on
+     * the paths that return earlier the caller's own `finally` releases it
+     * through the same guard.
+     */
     @Suppress("DEPRECATION")
     private fun start(
         id: Int,
@@ -581,6 +598,7 @@ object Compressor {
         newBitrate: Int,
         disableAudio: Boolean,
         extractor: MediaExtractor,
+        releaseExtractor: ReleaseOnce,
         compressionProgressListener: CompressionProgressListener,
         duration: Long,
         rotation: Int,
@@ -961,7 +979,9 @@ object Compressor {
                     printException(exception)
                     return Result(id, success = false, failureMessage = describeFailure(exception))
                 } finally {
-                    extractor.unselectTrack(videoIndex)
+                    // Guarded: a throw here would skip the codec and surface
+                    // releases below.
+                    try { extractor.unselectTrack(videoIndex) } catch (ignored: Exception) {}
 
                     try { decoder?.stop() } catch (ignored: Exception) {}
                     try { decoder?.release() } catch (ignored: Exception) {}
@@ -995,7 +1015,7 @@ object Compressor {
                     }
                 }
 
-                extractor.release()
+                releaseExtractor()
                 if (muxerStarted) {
                     try { mediaMuxer.stop() } catch (e: Exception) { printException(e) }
                 } else {
@@ -1517,13 +1537,21 @@ object Compressor {
         //}
 
         try {
-            decoder.configure(inputFormat, outputSurface.getSurface(), null, 0)
+            try {
+                decoder.configure(inputFormat, outputSurface.getSurface(), null, 0)
+            } catch (e: Exception) {
+                if (!toneMap || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) throw e
+                // A decoder that rejects the tone-mapping request: decode as-is.
+                decoder.reset()
+                inputFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST)
+                decoder.configure(inputFormat, outputSurface.getSurface(), null, 0)
+            }
         } catch (e: Exception) {
-            if (!toneMap || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) throw e
-            // A decoder that rejects the tone-mapping request: decode as-is.
-            decoder.reset()
-            inputFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST)
-            decoder.configure(inputFormat, outputSurface.getSurface(), null, 0)
+            // Never returned, so start()'s finally can't release it — and a
+            // codec left to the GC keeps holding one of the device's few
+            // hardware codec instances meanwhile.
+            try { decoder.release() } catch (ignored: Exception) {}
+            throw e
         }
 
         return decoder

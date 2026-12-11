@@ -21,7 +21,14 @@ class OutputSurface(
      * passed to MediaCodec.configure().
      */
     init {
-        setup()
+        try {
+            setup()
+        } catch (e: Exception) {
+            // The constructor never returns, so no caller can release what
+            // setup() made before it failed.
+            try { release() } catch (ignored: Exception) {}
+            throw e
+        }
     }
 
     /**
@@ -46,10 +53,16 @@ class OutputSurface(
     }
 
     /**
-     * Discards all resources held by this class, notably the EGL context.
+     * Discards all resources held by this class. The GL texture and program
+     * belong to the EGL context, which [InputSurface.release] destroys. Called
+     * once the decoder rendering into the surface has been released.
      */
     fun release() {
         mSurface?.release()
+        // Otherwise the SurfaceTexture keeps its buffer queue — and the last
+        // decoded frame's graphic buffer — until the GC finalizes it, which
+        // native memory pressure does not trigger.
+        try { mSurfaceTexture?.release() } catch (ignored: Exception) {}
 
         mTextureRender = null
         mSurface = null
