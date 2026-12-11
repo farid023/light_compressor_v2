@@ -12,6 +12,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoFormat
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.Configuration
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.encoderOutputSize
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.findTrack
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.frameRateOf
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.isHdr
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.isHevcHardwareEncoderAvailable
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.getBitrate
@@ -20,8 +21,16 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUt
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.printException
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.remapDolbyVisionForDecoding
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.setOutputFileParameters
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Mp4Faststart
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.StallWatchdog
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.availableBytes
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.describeFailure
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.encodedFrameRate
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.estimatedBytes
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.isClearlyShortOfSpace
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.notEnoughSpaceMessage
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.onSameVolume
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.requiredFreeBytes
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -62,6 +71,8 @@ object Compressor {
     private fun redact(path: String?): String =
         path?.substringAfterLast('/') ?: "?"
 
+    private const val NO_VIDEO_TRACK = "No video track found in the source file."
+
     private const val INVALID_BITRATE =
         "The provided bitrate is smaller than what is needed for compression " +
                 "try to set isMinBitRateEnabled to false"
@@ -69,6 +80,11 @@ object Compressor {
     @Volatile
     var isRunning = true
 
+    /**
+     * Compresses [srcUri] into [destination]. [copyDirectory] is where the
+     * finished file is copied afterwards while it still exists (shared
+     * storage), or null; the free-space check counts that copy.
+     */
     suspend fun compressVideo(
         index: Int,
         context: Context,
@@ -76,6 +92,7 @@ object Compressor {
         destination: String,
         configuration: Configuration,
         listener: CompressionProgressListener,
+        copyDirectory: File? = null,
     ): Result = withContext(Dispatchers.Default) {
 
         val extractor = MediaExtractor()
@@ -148,6 +165,19 @@ object Compressor {
         // spill file on every exit path (success, failure, cancel, exception).
         var audioSpillFile: File? = null
         try {
+
+        // A file without a video track the extractor reads (audio only, or a
+        // video codec it doesn't know) is unsupported. Checked first, so the
+        // min-bitrate check below doesn't judge the audio's bitrate instead.
+        if (findTrack(extractor, isVideo = true) < 0) {
+            try { extractor.release() } catch (ignored: Exception) {}
+            return@withContext Result(
+                index,
+                success = false,
+                failureMessage = NO_VIDEO_TRACK,
+                errorType = CompressionErrorType.UNSUPPORTED,
+            )
+        }
 
         val height: Double = prepareVideoHeight(mediaMetadataRetriever)
 
@@ -279,11 +309,18 @@ object Compressor {
             else
                 MIME_TYPE
 
+        // The rate the encoder runs at: the source's, or a lower videoFps.
+        val sourceVideoTrack = findTrack(extractor, isVideo = true)
+        val sourceFps =
+            if (sourceVideoTrack >= 0) frameRateOf(extractor.getTrackFormat(sourceVideoTrack)) else 0
+        val outputFps = encodedFrameRate(sourceFps, configuration.videoFps)
+
         //Handle new width and height values. Computed before the bitrate so the
         //target-size solver can scale its floor to the OUTPUT resolution. The
         //encoder gets the frame upright (sides swapped for a quarter-turn
         //source), so the size is aligned in that orientation and kept in the
-        //stored one until the swap below.
+        //stored one until the swap below. A size the encoder can't run at
+        //outputFps is stepped down until it can.
         val resizer = configuration.resizer
         val target = resizer?.resize(width, height) ?: Pair(width, height)
         val quarterTurn = rotation == 90 || rotation == 270
@@ -291,6 +328,7 @@ object Compressor {
             outputMime,
             if (quarterTurn) target.second else target.first,
             if (quarterTurn) target.first else target.second,
+            outputFps,
         )
         var newWidth = if (quarterTurn) upright.second else upright.first
         var newHeight = if (quarterTurn) upright.first else upright.second
@@ -324,6 +362,42 @@ object Compressor {
             }
 
             else -> getBitrate(actualBitrate, configuration.quality)
+        }
+
+        // Free space: fail now rather than when the muxer runs out of room
+        // near the end. The output is the video at newBitrate plus the audio
+        // (re-encoded at audioBitrate, or copied at the source's rate); a
+        // re-encode also spills the audio to the cache while the video
+        // encodes, and shared storage copies the finished file once more.
+        val audioTrackIndex =
+            if (configuration.disableAudio) -1 else findTrack(extractor, isVideo = false)
+        val audioOutputBps: Long = when {
+            audioTrackIndex < 0 -> 0L
+            configuration.audioBitrate != null -> configuration.audioBitrate!!.toLong()
+            else -> findAudioBitrate(extractor).toLong()
+        }
+        val outputDir = File(destination).absoluteFile.parentFile ?: context.cacheDir
+        val audioSpillBytes =
+            if (audioTrackIndex >= 0 && configuration.audioBitrate != null &&
+                onSameVolume(outputDir, context.cacheDir)
+            ) estimatedBytes(configuration.audioBitrate!!.toLong(), outDurationUs) else 0L
+        val neededBytes = requiredFreeBytes(
+            estimatedBytes(newBitrate.toLong() + audioOutputBps, outDurationUs),
+            audioSpillBytes,
+            copiedOnSameVolume = copyDirectory != null && onSameVolume(outputDir, copyDirectory),
+        )
+        val freeBytes = availableBytes(outputDir)
+        if (configuration.debugLogging) {
+            Log.d(DEBUG_TAG, "space #$index needed=$neededBytes available=${freeBytes ?: "?"}")
+        }
+        if (isClearlyShortOfSpace(freeBytes, neededBytes)) {
+            try { extractor.release() } catch (ignored: Exception) {}
+            return@withContext Result(
+                index,
+                success = false,
+                failureMessage = notEnoughSpaceMessage(neededBytes, freeBytes ?: 0L),
+                errorType = CompressionErrorType.UNKNOWN,
+            )
         }
 
         //Handle rotation values and swapping height and width if needed
@@ -375,7 +449,7 @@ object Compressor {
                 DEBUG_TAG,
                 "plan #$index out=${redact(destination)} dims=${newWidth}x$newHeight " +
                     "bitrate=$newBitrate codec=${if (outputMime == HEVC_MIME) "h265" else "h264"} " +
-                    "fps=${configuration.videoFps ?: "src"} " +
+                    "fps=$outputFps " +
                     "target=${configuration.targetSizeBytes ?: "-"} targetMet=$targetSizeMet " +
                     "twoPass=$twoPassEnabled rotation=$rotation " +
                     "color=[$colorBrightness,$colorContrast,$colorSaturation]",
@@ -387,7 +461,7 @@ object Compressor {
         var result = start(
             index, newWidth, newHeight, destination, newBitrate,
             configuration.disableAudio, extractor, listener, outDurationUs, rotation,
-            outputMime, targetSizeMet, configuration.videoFps, audioTranscode,
+            outputMime, targetSizeMet, configuration.videoFps, outputFps, audioTranscode,
             trimStartUs, loopTrimEndUs,
             colorBrightness, colorContrast, colorSaturation,
         )
@@ -397,8 +471,14 @@ object Compressor {
         ) {
             val adjusted = (newBitrate.toDouble() * targetBytes / result.size)
                 .coerceIn(floor, actualBitrate.toDouble()).toInt()
-            // Skip pass 2 when it can't lower the bitrate (already at the floor).
-            if (adjusted < newBitrate) {
+            // Skip pass 2 when it can't lower the bitrate (already at the floor),
+            // or when there is clearly no room for its temp file next to pass 1
+            // — pass 1 is a valid result, so that isn't a failure.
+            val roomForPass2 = !isClearlyShortOfSpace(
+                availableBytes(outputDir),
+                estimatedBytes(adjusted.toLong() + audioOutputBps, outDurationUs),
+            )
+            if (adjusted < newBitrate && roomForPass2) {
                 // Pass 2 writes to a temp; the valid pass-1 output is kept until
                 // pass 2 succeeds, then atomically replaced. A fresh extractor is
                 // required — start() drains and releases the one it is given.
@@ -419,7 +499,7 @@ object Compressor {
                         index, newWidth, newHeight, tempDest, adjusted,
                         configuration.disableAudio, pass2Extractor, listener,
                         outDurationUs, rotation, outputMime, targetSizeMet,
-                        configuration.videoFps, audioTranscode,
+                        configuration.videoFps, outputFps, audioTranscode,
                         trimStartUs, loopTrimEndUs,
                         colorBrightness, colorContrast, colorSaturation,
                     )
@@ -447,6 +527,21 @@ object Compressor {
                     try { pass2Fis?.close() } catch (ignored: Exception) {}
                 }
             }
+        }
+
+        // Faststart: once, on the final output (after any second pass), and
+        // before VideoCompressor hands it to shared storage. MediaMuxer writes
+        // moov last unless it fits the small space it reserves up front, so it
+        // is moved in front of the media here. Best effort: when it can't be
+        // done the output stays as written and the compression still succeeds.
+        // The size is re-read for the report.
+        if (configuration.faststart && result.success) {
+            val output = File(result.path ?: destination)
+            val outcome = Mp4Faststart.moveMoovToFront(output)
+            if (configuration.debugLogging) {
+                Log.d(DEBUG_TAG, "faststart #$index $outcome")
+            }
+            result = result.copy(size = output.length())
         }
 
         if (configuration.debugLogging) {
@@ -492,6 +587,7 @@ object Compressor {
         outputMime: String,
         targetSizeMet: Boolean,
         videoFps: Int?,
+        frameRate: Int,
         audioTranscode: AudioTranscodeResult?,
         trimStartUs: Long,
         trimEndUs: Long,
@@ -544,7 +640,7 @@ object Compressor {
                     return Result(
                         id,
                         success = false,
-                        failureMessage = "No video track found in the source file.",
+                        failureMessage = NO_VIDEO_TRACK,
                         errorType = CompressionErrorType.UNSUPPORTED,
                     )
                 }
@@ -559,9 +655,7 @@ object Compressor {
                 // only when it is below the source rate (never duplicate frames).
                 // frameIntervalUs == 0 disables dropping; nextEmitUs tracks the
                 // timestamp of the next frame to keep.
-                val sourceFps =
-                    if (inputFormat.containsKey(MediaFormat.KEY_FRAME_RATE))
-                        inputFormat.getInteger(MediaFormat.KEY_FRAME_RATE) else 0
+                val sourceFps = frameRateOf(inputFormat)
                 val frameIntervalUs =
                     if (videoFps != null && videoFps > 0 && (sourceFps <= 0 || videoFps < sourceFps))
                         1_000_000L / videoFps else 0L
@@ -579,15 +673,14 @@ object Compressor {
                 val outputFormat: MediaFormat =
                     MediaFormat.createVideoFormat(outputMime, newWidth, newHeight)
                 //set output format
+                // frameRate is the reduced rate when downsampling, so the
+                // output format and its level describe what is encoded.
                 setOutputFileParameters(
                     inputFormat,
                     outputFormat,
                     newBitrate,
+                    frameRate,
                 )
-                // When downsampling, report the reduced rate on the output format.
-                if (frameIntervalUs > 0L && videoFps != null) {
-                    outputFormat.setInteger(MediaFormat.KEY_FRAME_RATE, videoFps)
-                }
 
                 var decoder: MediaCodec? = null
                 var encoder: MediaCodec? = null

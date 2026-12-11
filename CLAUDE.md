@@ -74,7 +74,8 @@ plugin:
   `Encodable.toJson`) that Dart `jsonDecode`s.
 - `startBatchCompression` returns a **`List` of maps directly** (no JSON string).
 - `getMediaInfo` returns a map (incl. a bool `isHdr`: HLG/PQ transfer or Dolby
-  Vision); `getVideoThumbnail` returns a path string. Both
+  Vision); `getVideoThumbnail` returns a path string (its args carry a bool
+  `exact`; each `getVideoThumbnails` request map carries its own). Both
   report errors as a `PlatformException` (`result.error(code, …)`) with codes
   `VIDEO_NOT_FOUND` / `PERMISSION_DENIED` / `UNSUPPORTED_VIDEO` /
   `MEDIA_INFO_FAILED` / `THUMBNAIL_FAILED`.
@@ -110,11 +111,36 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   encoder's own alignment (`alignOutputSize`, at least even) and falls back to
   multiples of 16 only when the encoder rejects that size; Apple's presets use one
   scale for both sides and round to even. (Rounding to 16 turned 1080 into 1088.)
+- **…and fits the encoder at the output's frame rate (Android).** When the encoder
+  can't run the aligned size at the encoded rate (`encodedFrameRate`: the source's,
+  or a lower `videoFps`) per `VideoCapabilities.areSizeAndRateSupported` — 4K60 on
+  a 4K30 encoder — `fitOutputSize` steps it down in 5% steps, one scale for both
+  sides, re-aligned, to half the target at most; if even half fails the aligned
+  target is kept (the encoder may still cope). The estimate uses the same
+  `encoderOutputSize` (with the requested codec and the source's rate), so its
+  size matches. Apple has no per-rate limits to query; VideoToolbox picks the level.
 - **The declared codec level is the lowest that fits** the output's size, frame
   rate and bitrate (`CodecLevels.kt`, H.264 Table A-1 / HEVC Table A.8), taken from
   the encoder that actually runs (`CompressorUtils.defaultEncoderCapabilities`) —
-  never the highest any encoder advertises. Some encoders still pick their own
-  (the Mi 8's HEVC encoder always writes 5.0).
+  never the highest any encoder advertises — for the final (stepped-down) size and
+  the encoded rate (a lower `videoFps`, not the source's). Some encoders still pick
+  their own (the Mi 8's HEVC encoder always writes 5.0).
+- **Free space fails fast, but only when clearly short.** Before pass 1 each video
+  compares the free space where its output goes with an estimate of what it
+  writes: bitrate × duration × 1.02 (the estimate's math) for video + audio, plus
+  the temporaries that coexist with it — Android's AAC spill (with `audioBitrate`)
+  and, for shared storage, the MediaStore copy when it lands on the same volume
+  (`StorageConfiguration.copyDirectory`, `onSameVolume`). It fails only below 90%
+  of that need (`FreeSpace.kt` / `FreeSpace` in `LightCompressor.swift`), as an
+  `unknown` `OnFailure` whose text ("Not enough free storage space: needs about X
+  MB, Y MB available.") avoids the words `_exceptionFor` throws on; an unreadable
+  free space never fails. It returns before encoding through the normal terminal
+  path, so reply-once and one-reply-per-slot hold. Two-pass skips pass 2 (keeps
+  pass 1) when its temp can't fit, rather than failing up front. Apple's Matroska
+  copy is checked on its own (its frames' bytes) and fails as `MatroskaError.noSpace`
+  — `unknown` for compression, the calling method's own code for the introspection
+  methods. Don't add a `failureType` for it: a new enum value breaks exhaustive
+  switches in apps.
 - **Failure text can change how Dart reports it.** `_exceptionFor` classifies an
   `unknown` failure by words in its message (`codec`, `format`, `track`,
   `permission`, `not found`, …) and *throws* instead of returning `OnFailure`. Keep
@@ -132,6 +158,20 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   throttles *starts*, it must never *skip* a video (Apple keeps starting queued
   videos even after a cancel, so each one still reports). Don't let throttling
   break the "same order / every slot replies" guarantee above.
+- **No video track is `UNSUPPORTED_VIDEO` everywhere.** A file without a video
+  track the platform reads (audio only, or a codec its extractor skips, like
+  the RealVideo .mkv) fails as unsupported from every entry point on every
+  platform: `getMediaInfo` / the thumbnails / `getCompressionEstimate` with the
+  `UNSUPPORTED_VIDEO` code (Android: the retriever reports no video dimensions;
+  Apple: `MediaError.unreadable`, or `.unsupported` from the Matroska copy), and
+  compression with `failureType: unsupported`. Android's `Compressor` checks
+  the track **before** the min-bitrate check, which would otherwise judge the
+  audio's bitrate and return an unclassified `OnFailure`.
+- **Thumbnails are keyframes unless `exact`.** The default stays fast: Android
+  `OPTION_CLOSEST_SYNC` (and `FrameGrabber`'s first frame after the seek),
+  Apple a ±1 s tolerance. `exact` asks for the frame nearest to the time:
+  `OPTION_CLOSEST`, `FrameGrabber` decoding forward to it (`FramePicker`), and
+  a zero tolerance on Apple (the frame shown at that time).
 - **HEVC fallback is silent.** `videoFormat: h265` falls back to H.264 when the
   device has no hardware HEVC encoder; the caller learns the truth only from
   `OnSuccess.usedFormat`. Never *fail* just because HEVC is unavailable.
@@ -148,6 +188,16 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   undershoot is kept as-is, and a failed/cancelled pass 2 discards its temp and
   keeps pass 1 — so a two-pass run can never be worse than single-pass.
   `OnSuccess.passesUsed` (1 or 2) reports what actually happened.
+- **Faststart never fails a compression.** `faststart` puts `moov` before `mdat`.
+  Apple sets `shouldOptimizeForNetworkUse` on the writer of **every** pass (either
+  can become the output). Android's `MediaMuxer` can't, so `Mp4Faststart`
+  rewrites the finished file once — after the two-pass loop, before
+  `VideoCompressor` copies it to shared storage — as `ftyp` + `moov` + the rest,
+  shifting every `stco` / `co64` entry by `moov`'s size (media streamed through
+  a buffer, a temp `<name>.faststart.mp4` renamed over the output). Any problem
+  (malformed / truncated file, no space, a shifted 32-bit `stco` entry past 4 GiB
+  — it is **not** converted to `co64`) leaves the output exactly as encoded and
+  the run still succeeds; `compressedSize` is re-read afterwards.
 - **Editing is trim + metadata-rotate, never re-render-to-rotate.** `VideoEdit`
   trims to a time range — the output PTS are **rebased to 0** and the reported
   `duration` is the trimmed length (the size solver + progress denominator use it
@@ -246,7 +296,7 @@ encodes/decodes the channel contract.
   base + `PermissionDeniedException`, `UnsupportedVideoException`,
   `VideoNotFoundException`, `MediaInfoException`, `ThumbnailException`.
 - **Option models** — [`src/video.dart`](lib/src/video.dart) (output name +
-  `videoBitrateInMbps` / `targetSizeMb` / `videoFps` / `twoPass`),
+  `videoBitrateInMbps` / `targetSizeMb` / `videoFps` / `twoPass` / `faststart`),
   [`src/audio_config.dart`](lib/src/audio_config.dart) (`AudioConfig` —
   `bitrate` / `sampleRate`), [`src/video_edit.dart`](lib/src/video_edit.dart)
   (`VideoEdit` — `trimStartMs` / `trimEndMs` / `rotationDegrees` +
@@ -266,9 +316,11 @@ encodes/decodes the channel contract.
   (`videoName`, `isMinBitrateCheckEnabled`, `saveAt`, `videoFormat`, `hdrMode`
   (`"toSdr"`/`"keep"`), `background`,
   the output-control keys `targetSizeBytes` / `videoFps` / `audioBitrate` /
-  `audioSampleRate` / `twoPass`, the nested `edit` map
+  `audioSampleRate` / `twoPass` / `faststart`, the nested `edit` map
   (`trimStartMs` / `trimEndMs` / `rotationDegrees`), the batch-only
-  `maxConcurrent`, and the opt-in `debugLogging`, …) must match the keys the
+  `maxConcurrent`, the opt-in `debugLogging`, and the thumbnail keys
+  `positionInMs` / `quality` / `exact` (top-level for `getVideoThumbnail`, per
+  map in `requests` for `getVideoThumbnails`), …) must match the keys the
   natives read via
   `call.argument(...)` / `args[...]`. Renaming a key here means renaming it in all
   three natives.
@@ -313,7 +365,10 @@ a vendored fork of the LightCompressor library:
   timed out". `cancel()` flips `isRunning = false` and cancels all jobs.
   `classifyThrowable` maps `SecurityException`→`PERMISSION`,
   `FileNotFoundException`→`NOT_FOUND`, else `UNKNOWN`. Also defines the
-  `VideoQuality` and `VideoFormat` enums.
+  `VideoQuality` and `VideoFormat` enums. `getMediaPath` reads a file URI (what
+  the plugin passes) in place; only a content URI is copied into the cache, and
+  only that copy is deleted afterwards — never a caller's source, even one that
+  lives in the cache (file_picker's picks do).
 - [`compressor/Compressor.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/compressor/Compressor.kt)
   — the actual decode→GL→encode→`MediaMuxer` pipeline; the `@Volatile isRunning`
   flag lives here. Also home to the target-size bitrate solver
@@ -353,6 +408,9 @@ a vendored fork of the LightCompressor library:
   is the thumbnail fallback when `MediaMetadataRetriever` cannot decode a frame
   (Dolby Vision / 10-bit): the compressor's own decode → SurfaceTexture → GL
   path, drawn into an RGBA `ImageReader`.
+  [`video/FramePicker.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/video/FramePicker.kt)
+  decides which decoded frame it draws: the first (the sync frame), or for an
+  `exact` thumbnail the one nearest to the requested time.
 - [`utils/`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/utils/)
   — `CompressorUtils.kt` (bitrate / codec-capability / track helpers: `getBitrate`,
   `findTrack`, `isHevcHardwareEncoderAvailable`, `setOutputFileParameters`,
@@ -361,12 +419,20 @@ a vendored fork of the LightCompressor library:
   storage), `NumbersUtils.kt` (dimension rounding, `alignOutputSize`),
   `CodecLevels.kt` (lowest fitting H.264 / HEVC level), `StallWatchdog.kt`
   (no-progress guard for the codec loops), `FailureMessages.kt`
-  (`describeFailure`). `TerminalReport.kt` (next to `VideoCompressor.kt`) is the
-  exactly-once terminal-callback guard.
+  (`describeFailure`), `Mp4Faststart.kt` (the pure-JVM `moov`-to-front rewrite
+  behind `faststart`, called from `Compressor.compressVideo` on the final
+  output; see the invariant above), `FreeSpace.kt` (the free-space
+  need/decision/message and the volume grouping, plus the `StatFs` read).
+  `NumbersUtils.kt` also has `encodedFrameRate` and `fitOutputSize` (the
+  frame-rate step-down). `TerminalReport.kt` (next to `VideoCompressor.kt`) is
+  the exactly-once terminal-callback guard.
 - **Unit tests** — [`android/src/test/kotlin/`](android/src/test/kotlin/) (JUnit,
   test-only dependency): the pure logic above — levels, output size, the stall
-  watchdog, failure text, and the terminal report (including a job cancelled before
-  it is dispatched). Run through the example app's Gradle (see Common commands).
+  watchdog, failure text, the thumbnail frame picker, the terminal report
+  (including a job cancelled before it is dispatched), the faststart rewrite
+  (synthetic MP4 layouts: `stco` / `co64`, `largesize` boxes, already-faststart
+  and malformed input), the frame-rate step-down and the free-space decision.
+  Run through the example app's Gradle (see Common commands).
 - [`CompressionInterface.kt`](android/src/main/kotlin/com/gurfdev/light_compressor_v2/lightcompressorlibrary/CompressionInterface.kt)
   — the threading-annotated `CompressionListener` and the `CompressionErrorType`
   enum with `toWireValue()` (the source of the `failureType` strings).
@@ -427,18 +493,21 @@ to CocoaPods. Sources sit under `…/Sources/light_compressor_v2/`:
   `AVAssetReader` → `AVAssetWriter` (created with `fileType: .mp4` so the
   container matches the `.mp4` name), quality→bitrate math, HEVC selection with
   silent H.264 fallback, progress + completion callbacks, the typed `MediaError`,
-  the static `mediaInfo` / `thumbnail` / `clearCache` helpers, and the
-  `estimate(...)` behind `getCompressionEstimate`. The `cancel` flag rides on the
-  returned `Compression` handle. It also has the target-size solver, frame-dropping
-  for `videoFps`, the AAC audio re-encode, and the two-pass corrective loop — the
-  transcode body is factored into a re-callable `encodePass(...)` (each pass streams
-  0..<100, so the terminal signal is the result, never a mid-stream 100) driven from
-  the pass-1 completion. Native editing: trim — each reader's `timeRange` + a
+  the static `mediaInfo` / `thumbnail` / `clearCache` helpers, the
+  `estimate(...)` behind `getCompressionEstimate`, and the `FreeSpace` helpers
+  (the free-space need/decision/message, shared with the Matroska copy). The
+  `cancel` flag rides on the returned `Compression` handle. It also has the
+  target-size solver, frame-dropping for `videoFps`, the AAC audio re-encode, and
+  the two-pass corrective loop — the transcode body is factored into a re-callable
+  `encodePass(...)` (each pass streams 0..<100, so the terminal signal is the
+  result, never a mid-stream 100) driven from the pass-1 completion. Native
+  editing: trim — each reader's `timeRange` + a
   `startSession(atSourceTime:)` at the range start (output rebased to 0; reported
   duration = trimmed) — rotate, by composing the quarter-turn onto
   `videoWriterInput.transform` — and colour, by reading through an
   `AVAssetReaderVideoCompositionOutput` driven by a `CIColorControls` filter
   (only when a colour knob is set; otherwise the cheap track output).
+  `faststart` is `shouldOptimizeForNetworkUse` on each pass's `AVAssetWriter`.
   **Batch throttling:** `compressVideo(videos:)` no longer starts every
   video at once — the per-video work moved into a nested `startVideo(...)` driven
   by an async pump on a private serial scheduler that keeps at most
@@ -487,7 +556,10 @@ The demo app is also the only place the native pipeline runs end-to-end.
   [`lib/batch_compress_view.dart`](example/lib/batch_compress_view.dart),
   [`lib/video_player.dart`](example/lib/video_player.dart),
   [`lib/utils/file_utils.dart`](example/lib/utils/file_utils.dart). Uses
-  `file_picker` to choose sources and `video_player` to preview output.
+  `file_picker` to choose sources and `video_player` to preview output. Its
+  Material widgets come from `package:material_ui` (Flutter 3.50 deprecated
+  `package:flutter/material.dart`) — an **example-only** dependency that needs
+  Flutter ≥ 3.47; the plugin's `lib/` uses no Material and keeps its 3.24 floor.
 - **Integration tests** (run on a real device/emulator/simulator):
   - [`integration_test/plugin_integration_test.dart`](example/integration_test/plugin_integration_test.dart)
     — the main suite: metadata, thumbnails, options, progress streams,
@@ -510,6 +582,11 @@ The demo app is also the only place the native pipeline runs end-to-end.
     on Android and when copied — read from the `esds` box by
     `readMp4AacChannels`) and an AAC
     sample rate the encoder rejects.
+  - [`integration_test/faststart_test.dart`](example/integration_test/faststart_test.dart)
+    — `faststart`: `moov` precedes `mdat` in the output (top-level boxes read by
+    `readMp4TopLevelBoxes` / `expectFaststart`), `compressedSize` matches the
+    final file and the video still decodes — single, with audio, after a
+    two-pass run, and for every video of a batch.
   - [`integration_test/edit_test.dart`](example/integration_test/edit_test.dart)
     — the native editing: trim yields an output of ~the requested length (and
     shorter than the source), a 90° rotate swaps the displayed dims vs an
@@ -517,7 +594,17 @@ The demo app is also the only place the native pipeline runs end-to-end.
     output toward grayscale (decoded via `dart:ui`).
   - [`integration_test/input_variety_test.dart`](example/integration_test/input_variety_test.dart)
     — input-variety coverage: no-audio, rotated, and HEVC *input* clips (each
-    derived from the sample via the plugin's own pipeline).
+    derived from the sample via the plugin's own pipeline), and an audio-only
+    file (`sample_audio_only.mp4`): media info, thumbnails, the estimate,
+    compression (with the min-bitrate check on and off) and a batch slot all
+    report it as unsupported.
+  - [`integration_test/thumbnail_exact_test.dart`](example/integration_test/thumbnail_exact_test.dart)
+    — `exact` thumbnails: positions inside the first GOP, from the keyframe
+    times in the clip's `stss` / `stts` / `ctts` / `elst` (`readMp4VideoTiming`),
+    compared as decoded JPEGs — exact frames there differ from the keyframe and
+    from each other, the default near the keyframe and an exact frame at it stay
+    on it, `getVideoThumbnails` honours each request's flag; also past the end,
+    and the HDR clip (Android's `FrameGrabber` path).
   - [`integration_test/hdr_test.dart`](example/integration_test/hdr_test.dart)
     — iPhone-style HDR sources (10-bit HEVC, HLG with Dolby Vision 8.4, and PQ):
     `MediaInfo.isHdr`, compression to SDR by default (output `isHdr == false`),
@@ -528,11 +615,17 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — Matroska input: media info, thumbnails (also two calls at once on the same
     file), the estimate, compression of H.264 and HDR HEVC clips (incl. keeping
     HLG and PQ with HDR10 metadata, and a clip without audio), a batch mixing
-    .mkv and .mp4, and an unsupported codec.
+    .mkv and .mp4, and an unsupported codec (`UnsupportedVideoException` from
+    media info, a thumbnail, the estimate and compression on every platform).
   - [`integration_test/output_format_test.dart`](example/integration_test/output_format_test.dart)
     — the output's shape: a 1080p source kept at its resolution stays 1920×1080,
     a scaled preset keeps the aspect ratio, and the declared codec level (read from
     `avcC` / `hvcC`) fits 1080p.
+  - [`integration_test/preflight_checks_test.dart`](example/integration_test/preflight_checks_test.dart)
+    — the checks before writing: an output that clearly can't fit fails at once as
+    an `OnFailure` (alone and in a batch; iOS/macOS only — Android caps the bitrate
+    it would take to need more space than a device has), and the estimate's output
+    size equals the real output's (H.264/H.265, auto resize and original size).
   - [`integration_test/background_test.dart`](example/integration_test/background_test.dart)
     — `BackgroundConfig`: a background compression that fails at once (and
     one right after a successful run) must not crash the app — on Android
@@ -549,7 +642,8 @@ The demo app is also the only place the native pipeline runs end-to-end.
     cleanly when it is absent or still the committed placeholder** (anything under
     ~5 KB is treated as the placeholder). The clip is excluded from the published
     package — see `.pubignore`. `sample.mp4` is video-only; the other fixtures
-    carry what it lacks — `sample_audio.mp4` (AAC), `sample_pcm.mov` (PCM audio),
+    carry what it lacks — `sample_audio.mp4` (AAC), `sample_audio_only.mp4`
+    (one second of that AAC with no video track), `sample_pcm.mov` (PCM audio),
     `sample_hdr.mp4` (HLG + Dolby Vision 8.4), `sample_hdr_pq.mp4` (PQ /
     HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC) and
     the Matroska clips `sample_h264.mkv`, `sample_hevc_hdr.mkv`,
@@ -606,6 +700,17 @@ build step.
   large explicit rule set (e.g. `always_specify_types`, `prefer_single_quotes`,
   `sort_constructors_first`, `directives_ordering`) — *not* stock `flutter_lints`.
   `flutter analyze` must be clean.
+- **Dev / CI toolchain: Flutter 3.50.1**, pinned in
+  [`ci.yml`](.github/workflows/ci.yml) (both jobs) so a new stable can't turn CI
+  red on its own — moving to a newer Flutter is a deliberate change. This binds
+  the repo, not consumers (the package floor above is unchanged). Under it the
+  example's Android build follows Flutter 3.50's Gradle checker: the example uses
+  Gradle 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20, and the build *fails* below Gradle
+  9.3.1, AGP 9.1.1 or Kotlin 2.4.10. Flutter 3.50 also rewrites a few files on
+  its own — the `analyzer: exclude:` entries in both `analysis_options.yaml`
+  files (`flutter pub get`) and the example's deployment targets (iOS 15.0,
+  macOS 12.0, what its engine frameworks are built for). Keep them: reverted,
+  the tool re-applies them on the next run.
 - **Source and code comments are in English** (user-facing communication is in
   Russian).
 - **Releasing:** bump the version in [`pubspec.yaml`](pubspec.yaml), add a

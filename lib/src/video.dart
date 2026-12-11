@@ -12,6 +12,7 @@ class Video {
     this.targetSizeMb,
     this.videoFps,
     this.twoPass = false,
+    this.faststart = false,
   })  : assert(
           targetSizeMb == null || videoBitrateInMbps == null,
           'targetSizeMb and videoBitrateInMbps are mutually exclusive',
@@ -92,4 +93,22 @@ class Video {
   /// Defaults to `false`. The number of passes actually run is reported by
   /// `OnSuccess.passesUsed`.
   final bool twoPass;
+
+  /// Whether to write the output as a **faststart** MP4: the `moov` box (the
+  /// index a player needs before it can show anything) is placed before the
+  /// media instead of after it, so a video served over HTTP can start playing
+  /// while it is still downloading. Without it, a player has to fetch the end
+  /// of the file first — or all of it, when the server doesn't support range
+  /// requests. Use it for videos you upload and stream.
+  ///
+  /// The cost is a little extra time once encoding finishes: iOS/macOS let
+  /// `AVAssetWriter` place `moov` itself, while Android, whose `MediaMuxer`
+  /// can't, rewrites the finished file once (a sequential copy of the output
+  /// that needs as much free space again while it runs). The rewrite is best
+  /// effort: should it fail, the output is kept exactly as encoded and the
+  /// compression still succeeds. `OnSuccess.compressedSize` is the size of
+  /// the final file.
+  ///
+  /// Defaults to `false`.
+  final bool faststart;
 }

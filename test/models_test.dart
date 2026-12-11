@@ -122,6 +122,11 @@ void main() {
         isTrue,
       );
     });
+
+    test('faststart defaults to false and can be set', () {
+      expect(Video(videoName: 'test.mp4').faststart, isFalse);
+      expect(Video(videoName: 'test.mp4', faststart: true).faststart, isTrue);
+    });
   });
 
   group('CompressionResult', () {
@@ -384,6 +389,26 @@ void main() {
       const r = ThumbnailRequest(positionInMs: 2000, quality: 90);
       expect(r.positionInMs, 2000);
       expect(r.quality, 90);
+    });
+
+    test('exact defaults to false and is sent in toMap', () {
+      const r = ThumbnailRequest(positionInMs: 1000);
+      expect(r.exact, isFalse);
+      expect(r.toMap(), <String, dynamic>{
+        'positionInMs': 1000,
+        'quality': 50,
+        'exact': false,
+      });
+    });
+
+    test('exact: true is sent in toMap', () {
+      const r = ThumbnailRequest(positionInMs: 1500, quality: 70, exact: true);
+      expect(r.exact, isTrue);
+      expect(r.toMap(), <String, dynamic>{
+        'positionInMs': 1500,
+        'quality': 70,
+        'exact': true,
+      });
     });
   });
 

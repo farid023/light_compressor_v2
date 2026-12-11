@@ -154,7 +154,8 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
                         brightness: edit?["brightness"] as? Double,
                         contrast: edit?["contrast"] as? Double,
                         saturation: edit?["saturation"] as? Double,
-                        debugLogging: args["debugLogging"] as? Bool ?? false))
+                        debugLogging: args["debugLogging"] as? Bool ?? false,
+                        faststart: args["faststart"] as? Bool ?? false))
             ],
             progressQueue: .main,
             progressHandler: { [weak self] _, progress in
@@ -281,7 +282,8 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
             contrast: edit?["contrast"] as? Double,
             saturation: edit?["saturation"] as? Double,
             maxConcurrent: args["maxConcurrent"] as? Int,
-            debugLogging: args["debugLogging"] as? Bool ?? false)
+            debugLogging: args["debugLogging"] as? Bool ?? false,
+            faststart: args["faststart"] as? Bool ?? false)
 
         let count = paths.count
         var videos: [LightCompressor.Video] = []
@@ -427,10 +429,11 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
         }
         let positionInMs = (args["positionInMs"] as? Int) ?? 0
         let quality = (args["quality"] as? Int) ?? 50
+        let exact = (args["exact"] as? Bool) ?? false
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let thumbPath = try LightCompressor.thumbnail(
-                    for: path, positionInMs: positionInMs, quality: quality)
+                    for: path, positionInMs: positionInMs, quality: quality, exact: exact)
                 DispatchQueue.main.async { result(thumbPath) }
             } catch {
                 DispatchQueue.main.async {

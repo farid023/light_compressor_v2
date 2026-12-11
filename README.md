@@ -58,7 +58,7 @@ Add the dependency:
 
 ```yaml
 dependencies:
-  light_compressor_v2: ^1.13.0
+  light_compressor_v2: ^1.14.0
 ```
 
 ```bash
@@ -103,6 +103,10 @@ preserving perceptual quality, producing a smaller MP4.
 - **Minimum-bitrate guard** — with `isMinBitrateCheckEnabled` (on by default, a
   ~2 Mbps threshold) the plugin skips already-low-bitrate sources instead of
   re-compressing them, avoiding cumulative quality loss.
+- **Free-space check** — before encoding, the plugin compares the free space with
+  what the video will write and fails at once (an `OnFailure`) when it clearly
+  won't fit, instead of running out of room near the end. See
+  [Large files](#large-files).
 
 ## Platform setup
 
@@ -284,13 +288,35 @@ if (result is OnSuccess && !result.targetSizeMet) {
 `targetSizeMb` is approximate (single-pass is typically within ~10–15%). Add
 `twoPass: true` to land closer: the compressor re-encodes a second time only if the
 first pass overshot the target (an undershoot is kept as-is), roughly doubling the
-time on overshooting clips. `OnSuccess.passesUsed` reports how many passes ran.
+time on overshooting clips. The second pass is also skipped when there is clearly
+no room for its temporary file next to the first pass's output — the first pass is
+kept. `OnSuccess.passesUsed` reports how many passes ran.
 `audioSampleRate` is honoured on iOS/macOS; **Android re-encodes audio at the source
 sample rate** (no resampler), so only the audio `bitrate` applies there.
 On iOS/macOS, re-encoded audio with more than two channels (e.g. 5.1) is
 **downmixed to stereo**: Apple's AAC encoder can't reliably take six channels.
 Android keeps every channel. The passthrough copy (no `AudioConfig`, AAC source)
 keeps every channel on every platform.
+
+### Streaming-friendly output (faststart)
+
+An MP4 keeps its index (the `moov` box) either before or after the media. Both
+`MediaMuxer` and `AVAssetWriter` put it **after** by default, so a player streaming
+the file over HTTP has to fetch its end — or all of it — before it can start. Set
+`faststart: true` (on `Video`, or as a flat parameter on `compressVideos`) to put
+`moov` first, for videos you upload and stream:
+
+```dart
+video: Video(videoName: 'upload.mp4', faststart: true),
+```
+
+iOS/macOS have `AVAssetWriter` write it that way. On Android, where `MediaMuxer`
+can't, the plugin rewrites the finished file once (after a two-pass run, before the
+copy to shared storage): a sequential copy that takes a moment on a large output and
+needs as much free space again while it runs. The Android rewrite is best effort — if
+it can't be done (no space, an unexpected file layout), the output stays exactly as
+encoded and the compression still succeeds. Either way `OnSuccess.compressedSize` is
+the final file's size. Off by default.
 
 ### Trim, rotate, and adjust colour
 
@@ -382,13 +408,18 @@ final String thumb = await compressor.getVideoThumbnail(
   '/path/to/video.mp4', positionInMs: 2000, quality: 80,
 );
 
+// The frame at exactly that time, not the nearest keyframe (slower).
+final String exactThumb = await compressor.getVideoThumbnail(
+  '/path/to/video.mp4', positionInMs: 2000, exact: true,
+);
+
 // Several frames in one native call (paths returned in request order).
 final List<String> thumbs = await compressor.getVideoThumbnails(
   '/path/to/video.mp4',
   const <ThumbnailRequest>[
     ThumbnailRequest(positionInMs: 0),
     ThumbnailRequest(positionInMs: 1000, quality: 80),
-    ThumbnailRequest(positionInMs: 2000),
+    ThumbnailRequest(positionInMs: 2000, exact: true),
   ],
 );
 
@@ -398,6 +429,18 @@ final CompressionEstimate est = await compressor.getCompressionEstimate(
 );
 print('~${est.estimatedSizeBytes} bytes, ${est.outputWidth}×${est.outputHeight}');
 ```
+
+By default a thumbnail is the **nearest keyframe**: fast, but it can be a second
+or more away from `positionInMs`, depending on how often the video has keyframes.
+Pass `exact: true` (on `getVideoThumbnail`, or per `ThumbnailRequest`) for the
+frame at — or nearest to — the requested time. That decodes forward from the
+previous keyframe, so it is slower, the more so the further the keyframe is.
+
+A file without a video track the platform can read — an audio-only file, or a
+Matroska file whose video codec isn't supported — throws
+`UnsupportedVideoException` from `getMediaInfo`, the thumbnail methods,
+`getCompressionEstimate` and `compressVideo` on every platform (an `OnFailure`
+with `failureType: unsupported` in a batch).
 
 ### Running-state and cache
 
@@ -412,7 +455,10 @@ await compressor.clearCache(); // delete temporary files created during compress
 ### Error handling
 
 Recognised native failures are thrown as typed exceptions; unclassified failures are
-returned as `OnFailure` instead.
+returned as `OnFailure` instead. Running short of storage is one of the latter: a
+video that clearly won't fit in the free space returns an `OnFailure`
+(`failureType: unknown`) whose message starts with *"Not enough free storage
+space"* and says how much it needs and how much is available.
 
 ```dart
 try {
@@ -428,6 +474,27 @@ try {
 
 ## Large files
 
+- **Free space is checked before encoding.** The plugin estimates what a video will
+  write — the same bitrate × duration math as `getCompressionEstimate`, plus 2%
+  container overhead — and adds what exists next to the output while it is written:
+  on Android, the re-encoded audio spilled to the cache (with an `AudioConfig`) and,
+  with shared storage, the second copy made when the finished file goes into
+  MediaStore; on iOS/macOS, a Matroska source's `.mp4` copy is checked on its own
+  before it is made. When the free space is clearly short of that — below 90% of
+  it, since the estimate is approximate — the video fails at once with an
+  `OnFailure` instead of running until the writer fails. A borderline case runs as
+  before. Videos of a batch are checked one by one as they start, so a batch can
+  still run out of room part-way. Android reads the source where it is (it no
+  longer copies it into the cache first), so a compression needs no room for a
+  second copy of the source.
+- **Size steps down for high frame rates (Android).** Encoders advertise the sizes
+  they can encode at each frame rate. When the output size is beyond the encoder at
+  the output's frame rate — a 4K60 source kept at its resolution on an encoder that
+  does 4K only at 30 fps, or 240 fps slow motion — the size is stepped down, keeping
+  the aspect ratio, until the encoder takes it (to half the size at most; beyond
+  that it is left as it was). `getCompressionEstimate` reports the same size.
+  Lower the rate with `videoFps` to keep more resolution. iOS/macOS have no such
+  per-rate limits to check: VideoToolbox encodes the size it is given.
 - **Audio re-encode spills to disk, not RAM (Android).** Passing an `AudioConfig`
   makes Android buffer the encoded audio to a temp file and stream it into the muxer
   (needed because `MediaMuxer` wants the audio format before it starts), so memory
@@ -436,6 +503,10 @@ try {
 - **~4 GB MP4 output ceiling (Android).** `MediaMuxer`'s MP4 writer uses 32-bit box
   offsets, so an output approaching 4 GB may fail or truncate. Pass `targetSizeMb` to
   keep very large/long sources well under that.
+- **Faststart rewrite (Android).** With `faststart: true`, Android copies the finished
+  output once to move its `moov` box to the front, through a fixed buffer (only `moov`
+  itself is held in memory) — so it needs free space for a second copy while it runs.
+  An output whose shifted 32-bit chunk offsets would pass 4 GB is left as it is.
 - **iOS/macOS** stream through `AVAssetReader` / `AVAssetWriter`, so they don't buffer
   the whole track; the 4 GB note is Android-specific.
 
@@ -521,6 +592,7 @@ try {
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the preset). |
 | `targetSizeMb` | `int?` | | `null` | Compress toward this maximum output size in MB. Mutually exclusive with `videoBitrateInMbps`. See [`Video.targetSizeMb`](#video). |
 | `videoFps` | `int?` | | `null` | Downsample the output frame rate (downsample-only). |
+| `faststart` | `bool` | | `false` | Write every output with its `moov` box before the media, so it can play while still downloading. See [`Video.faststart`](#video). |
 | `disableAudio` | `bool` | | `false` | Strip the audio track from every output. |
 | `isMinBitrateCheckEnabled` | `bool` | | `true` | Skip compression when source bitrate is below 2 Mbps. |
 | `videoFormat` | `VideoFormat` | | `h264` | Output codec for every video: `h264` or `h265` (HEVC). See [`VideoFormat`](#videoformat). |
@@ -539,7 +611,7 @@ Predicts the output **without transcoding**. The parameters mirror the ones on `
 |-----------|------|:--------:|---------|-------------|
 | `path` | `String` | ✅ | — | Absolute path to the source video. |
 | `videoQuality` | `VideoQuality` | ✅ | — | Quality preset to estimate for. |
-| `videoFormat` | `VideoFormat` | | `h264` | Output codec. Does **not** change the estimated size — the compressor targets the same bitrate for H.264/H.265. |
+| `videoFormat` | `VideoFormat` | | `h264` | Output codec. Does **not** change the estimated size — the compressor targets the same bitrate for H.264/H.265. On Android the output dimensions are rounded for that codec's encoder. |
 | `keepOriginalResolution` | `bool` | | `false` | Keep source dimensions instead of downscaling. |
 | `videoWidth` / `videoHeight` | `int?` | | `null` | Custom output size (set both together). |
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the preset). |
@@ -556,6 +628,7 @@ Predicts the output **without transcoding**. The parameters mirror the ones on `
 | `videoWidth` | `int?` | | `null` | Custom width in pixels. Must be set with `videoHeight`. |
 | `targetSizeMb` | `int?` | | `null` | Target maximum output size in MB. The compressor solves for the video bitrate (clamped to a 2 Mbps floor and the source bitrate). Mutually exclusive with `videoBitrateInMbps`; must be `> 0`. Whether it was achievable is reported by [`OnSuccess.targetSizeMet`](#result-types). Single-pass and approximate. |
 | `videoFps` | `int?` | | `null` | Target output frame rate. Downsample-only — a value at or above the source rate leaves it unchanged (frames are never duplicated). Must be `> 0`. |
+| `faststart` | `bool` | | `false` | Put the `moov` box before the media so the output can start playing while it downloads. Android rewrites the finished file once (best effort: on failure the output is kept as encoded). See [faststart](#streaming-friendly-output-faststart). |
 
 ### `VideoEdit`
 
@@ -678,6 +751,7 @@ A pre-flight prediction. Approximate — no transcode is run.
 |-----------|------|---------|-------------|
 | `positionInMs` | `int` | — | Frame timecode in milliseconds (clamped to the video duration). |
 | `quality` | `int` | `50` | JPEG quality, `0` (smallest) to `100` (best). |
+| `exact` | `bool` | `false` | `true`: the frame at (or nearest to) `positionInMs`, decoded from the previous keyframe (slower). `false`: the nearest keyframe (fast). |
 
 ### Exceptions
 
@@ -686,7 +760,7 @@ All extend `LightCompressorException` (catch the base type to handle any):
 | Exception | Thrown when |
 |-----------|-------------|
 | `PermissionDeniedException` | Missing read/write permission. |
-| `UnsupportedVideoException` | Unsupported format/codec or missing track. |
+| `UnsupportedVideoException` | Unsupported format/codec or missing track (e.g. an audio-only file). |
 | `VideoNotFoundException` | The source video was not found. |
 | `MediaInfoException` | Metadata could not be read (`getMediaInfo`). |
 | `ThumbnailException` | A frame could not be extracted (`getVideoThumbnail` / `getVideoThumbnails`). |
@@ -700,7 +774,7 @@ All extend `LightCompressorException` (catch the base type to handle any):
 | `onProgressDetail` | `Stream<CompressionProgress>` | Single-video progress with ETA, elapsed time and bytes written. |
 | `onBatchUpdate` | `Stream<BatchEvent>` | Per-video + overall progress and completion events during `compressVideos`. |
 | `getMediaInfo()` | `Future<MediaInfo>` | Read video metadata. |
-| `getVideoThumbnail()` | `Future<String>` | Extract a JPEG frame; returns its file path. |
+| `getVideoThumbnail()` | `Future<String>` | Extract a JPEG frame (the nearest keyframe, or the exact frame with `exact: true`); returns its file path. |
 | `getVideoThumbnails()` | `Future<List<String>>` | Extract several frames in one call; returns paths in request order. |
 | `getCompressionEstimate()` | `Future<CompressionEstimate>` | Predict the output size/bitrate/resolution without transcoding. |
 | `isCompressing()` | `Future<bool>` | Whether a compression (single or batch) is currently running. |
@@ -742,6 +816,8 @@ Contributions are welcome:
 1. Fork [github.com/Farid023/light_compressor_v2](https://github.com/Farid023/light_compressor_v2).
 2. Create a feature branch: `git checkout -b feature/my-feature`.
 3. Make your changes and run the example app to verify (`cd example && flutter run`).
+   The example app needs Flutter 3.47+ (it uses `package:material_ui`); the plugin
+   itself supports Flutter 3.24+.
 4. Open a pull request with a clear description.
 
 Please report bugs via [GitHub Issues](https://github.com/Farid023/light_compressor_v2/issues),

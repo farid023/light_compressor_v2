@@ -1,5 +1,27 @@
 # Changelog
 
+# 1.14.0
+
+### New
+
+- **Faststart output:** `Video(faststart: true)` and `compressVideos(faststart: true)` put the file's index (`moov`) before the media, so an uploaded video starts playing while it is still downloading. iOS/macOS write it that way directly. Android rewrites the finished file once; if that can't be done, the output is kept as encoded and the compression still succeeds. Off by default.
+- **Exact-frame thumbnails:** `getVideoThumbnail(..., exact: true)` and `ThumbnailRequest(exact: true)` return the frame at the requested time instead of the nearest keyframe. Slower, since it decodes from the previous keyframe; the default stays the fast keyframe grab.
+- **Free-space check:** a video that clearly won't fit in the free storage now fails at once with an `OnFailure` ("Not enough free storage space: needs about X MB, Y MB available.") instead of failing near the end. A two-pass run skips its second pass when that pass can't fit. On iOS/macOS the `.mp4` copy of a Matroska source is checked too.
+
+### Changed
+
+- **A file without a readable video track throws `UnsupportedVideoException` on every platform** (audio-only files, or a video codec the platform's reader skips). Before, Android's `getMediaInfo` returned a `MediaInfo` with empty dimensions, the thumbnail methods threw `ThumbnailException`, and Android's `compressVideo` returned an `OnFailure` about a too-low bitrate. In a batch the slot is an `OnFailure` with `failureType: unsupported`.
+- **Android: the output size steps down when the encoder can't encode it at the video's frame rate** (e.g. 4K60 on an encoder that does 4K only at 30 fps), keeping the aspect ratio and at most halving it. The codec level follows the encoded frame rate, and `getCompressionEstimate` reports the same size.
+
+### Fixed
+
+- **Android: the source was copied whole into the cache before every compression** and never read. A file is now read in place, which halves the temporary storage a compression needs and saves time before the first frame.
+- **Android: a thumbnail of a Dolby Vision / 10-bit video could wait forever** when the decoder stopped delivering frames. It now gives up after 10 seconds.
+
+### Example app
+
+- Moved to `package:material_ui` (Flutter 3.50 deprecates `package:flutter/material.dart`) and to Gradle 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20. The example now needs Flutter 3.47+; the plugin itself still supports Flutter 3.24+. CI runs on Flutter 3.50.1.
+
 # 1.13.0
 
 ### New

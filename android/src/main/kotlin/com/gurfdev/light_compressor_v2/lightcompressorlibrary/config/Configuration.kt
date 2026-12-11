@@ -55,6 +55,10 @@ data class Configuration(
     // Opt-in structured debug logging. Paths are reduced to base
     // names in the logs. Off by default.
     var debugLogging: Boolean = false,
+    // Faststart: once the final output is written, move its moov box in
+    // front of the media so playback can start before the file has fully
+    // downloaded (see Mp4Faststart). Best effort; off by default.
+    var faststart: Boolean = false,
 ) {
     @Deprecated("Use VideoResizer to override the output video dimensions.", ReplaceWith("Configuration(quality, isMinBitrateCheckEnabled, videoBitrateInMbps, disableAudio, resizer = if (keepOriginalResolution) null else VideoResizer.auto, videoNames)"))
     constructor(
@@ -93,6 +97,14 @@ interface StorageConfiguration {
         fileName: String,
         shouldSave: Boolean
     ): File
+
+    /**
+     * Where the finished video is copied once compression is done, while the
+     * compressed file still exists, or null when it isn't copied. The
+     * free-space check counts that second copy when it lands on the same
+     * volume.
+     */
+    fun copyDirectory(context: Context): File? = null
 }
 
 class AppSpecificStorageConfiguration(
@@ -127,6 +139,14 @@ class SharedStorageConfiguration(
     private val saveAt: SaveLocation? = null,
     private val subFolderName: String? = null,
 ) : StorageConfiguration {
+
+    // API 29+ compresses into the cache and copies the result into MediaStore
+    // (shared storage); older versions write to shared storage and copy the
+    // result into the app's files (see createFileToSave).
+    @Suppress("DEPRECATION")
+    override fun copyDirectory(context: Context): File? =
+        if (Build.VERSION.SDK_INT >= 29) Environment.getExternalStorageDirectory()
+        else context.filesDir
 
     override fun createFileToSave(
         context: Context,

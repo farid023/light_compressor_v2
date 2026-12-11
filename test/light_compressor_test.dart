@@ -722,6 +722,59 @@ void main() {
       expect(args['quality'], 80);
     });
 
+    test('getVideoThumbnail sends exact: false by default', () async {
+      thumbnailResponse = '/cache/thumb_1.jpg';
+
+      await compressor.getVideoThumbnail('/path/to/input.mp4');
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args['exact'], isFalse);
+    });
+
+    test('getVideoThumbnail forwards exact: true', () async {
+      thumbnailResponse = '/cache/thumb_1.jpg';
+
+      await compressor.getVideoThumbnail(
+        '/path/to/input.mp4',
+        positionInMs: 1200,
+        exact: true,
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args['positionInMs'], 1200);
+      expect(args['exact'], isTrue);
+    });
+
+    test(
+      'getVideoThumbnail maps UNSUPPORTED_VIDEO to UnsupportedVideoException',
+      () async {
+        platformError = PlatformException(
+          code: 'UNSUPPORTED_VIDEO',
+          message: 'The video has no readable video track.',
+        );
+
+        expect(
+          () => compressor.getVideoThumbnail('/path/to/input.mp4'),
+          throwsA(isA<UnsupportedVideoException>()),
+        );
+      },
+    );
+
+    test(
+      'getMediaInfo maps UNSUPPORTED_VIDEO to UnsupportedVideoException',
+      () async {
+        platformError = PlatformException(
+          code: 'UNSUPPORTED_VIDEO',
+          message: 'The video has no readable video track.',
+        );
+
+        expect(
+          () => compressor.getMediaInfo('/path/to/input.mp4'),
+          throwsA(isA<UnsupportedVideoException>()),
+        );
+      },
+    );
+
     test('getVideoThumbnail clamps quality to 0..100', () async {
       thumbnailResponse = '/cache/thumb_1.jpg';
 
@@ -1132,6 +1185,41 @@ void main() {
       },
     );
 
+    test('getVideoThumbnails sends each request\'s own exact flag', () async {
+      thumbnailsResponse = <String>['/cache/t0.jpg', '/cache/t1.jpg'];
+
+      await compressor.getVideoThumbnails(
+        '/path/to/input.mp4',
+        const <ThumbnailRequest>[
+          ThumbnailRequest(positionInMs: 0),
+          ThumbnailRequest(positionInMs: 1000, exact: true),
+        ],
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      final requests = args['requests'] as List<dynamic>;
+      expect((requests[0] as Map<dynamic, dynamic>)['exact'], isFalse);
+      expect((requests[1] as Map<dynamic, dynamic>)['exact'], isTrue);
+    });
+
+    test(
+      'getVideoThumbnails maps UNSUPPORTED_VIDEO to UnsupportedVideoException',
+      () async {
+        platformError = PlatformException(
+          code: 'UNSUPPORTED_VIDEO',
+          message: 'The video has no readable video track.',
+        );
+
+        expect(
+          () => compressor.getVideoThumbnails(
+            '/path/to/input.mp4',
+            const <ThumbnailRequest>[ThumbnailRequest(positionInMs: 0)],
+          ),
+          throwsA(isA<UnsupportedVideoException>()),
+        );
+      },
+    );
+
     test('getVideoThumbnails clamps quality and floors position', () async {
       thumbnailsResponse = <String>['/cache/t0.jpg'];
 
@@ -1438,6 +1526,75 @@ void main() {
 
       final args = log.last.arguments as Map<dynamic, dynamic>;
       expect(args['twoPass'], isTrue);
+    });
+
+    // --- faststart (moov before mdat) ---
+
+    test('compressVideo forwards faststart=true', () async {
+      mockedResponse = jsonEncode({'onSuccess': '/path/to/output.mp4'});
+
+      await compressor.compressVideo(
+        path: '/path/to/input.mp4',
+        videoQuality: VideoQuality.medium,
+        video: Video(videoName: 'output.mp4', faststart: true),
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+      );
+
+      final arguments = log.first.arguments as Map<dynamic, dynamic>;
+      expect(arguments['faststart'], isTrue);
+    });
+
+    test('compressVideo forwards faststart=false by default', () async {
+      mockedResponse = jsonEncode({'onSuccess': '/path/to/output.mp4'});
+
+      await compressor.compressVideo(
+        path: '/path/to/input.mp4',
+        videoQuality: VideoQuality.medium,
+        video: Video(videoName: 'output.mp4'),
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+      );
+
+      final arguments = log.first.arguments as Map<dynamic, dynamic>;
+      expect(arguments.containsKey('faststart'), isTrue);
+      expect(arguments['faststart'], isFalse);
+    });
+
+    test('compressVideos forwards faststart=true', () async {
+      batchResponse = <Map<String, dynamic>>[
+        {'onSuccess': '/out0.mp4'},
+      ];
+
+      await compressor.compressVideos(
+        paths: ['/a.mp4'],
+        videoNames: ['out0.mp4'],
+        videoQuality: VideoQuality.medium,
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+        faststart: true,
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args['faststart'], isTrue);
+    });
+
+    test('compressVideos forwards faststart=false by default', () async {
+      batchResponse = <Map<String, dynamic>>[
+        {'onSuccess': '/out0.mp4'},
+      ];
+
+      await compressor.compressVideos(
+        paths: ['/a.mp4'],
+        videoNames: ['out0.mp4'],
+        videoQuality: VideoQuality.medium,
+        android: AndroidConfig(),
+        ios: IOSConfig(),
+      );
+
+      final args = log.last.arguments as Map<dynamic, dynamic>;
+      expect(args.containsKey('faststart'), isTrue);
+      expect(args['faststart'], isFalse);
     });
 
     test('compressVideo parses passesUsed from the success map', () async {

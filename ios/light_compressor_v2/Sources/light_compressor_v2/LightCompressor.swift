@@ -118,6 +118,58 @@ public enum MediaError: Error {
     }
 }
 
+/// Free space before writing. A compression (or a Matroska copy) that can't
+/// fit used to run until the writer failed near the end; it now fails before
+/// it starts when the free space is clearly short of what it will write. The
+/// need is an estimate (bitrate x duration), so a shortfall within its error
+/// is let through: a false "not enough space" would be worse.
+enum FreeSpace {
+    /// Container overhead on top of the streams, as in the size estimate.
+    static let containerOverhead = 1.02
+    /// Fail only when the free space is below this share of the need.
+    static let tolerance = 0.9
+
+    /// The bytes [bitsPerSecond] of media take over [seconds], with container
+    /// overhead — the math of the size estimate. Zero when either is unknown.
+    static func estimatedBytes(bitsPerSecond: Double, seconds: Double) -> Int64 {
+        guard bitsPerSecond > 0, seconds > 0, seconds.isFinite else { return 0 }
+        return Int64((bitsPerSecond / 8.0 * seconds * containerOverhead).rounded())
+    }
+
+    /// Free bytes on the volume holding [directory] for a write the user asked
+    /// for (the system frees purgeable space for it), or nil when unknown. A
+    /// zero is treated as unknown: some macOS volumes report it for the
+    /// important-usage figure.
+    static func availableBytes(at directory: URL) -> Int64? {
+        guard let values = try? directory.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
+        ]) else { return nil }
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let plain = values.volumeAvailableCapacity, plain > 0 {
+            return Int64(plain)
+        }
+        return nil
+    }
+
+    /// Whether [available] is clearly short of [needed]: below it by more than
+    /// the estimate's error. An unknown value never fails.
+    static func isClearlyShort(available: Int64?, needed: Int64) -> Bool {
+        guard let available, available >= 0, needed > 0 else { return false }
+        return Double(available) < Double(needed) * tolerance
+    }
+
+    /// The failure message. Dart classifies a failure by words in its message,
+    /// so it must not contain "codec", "format", "track", "permission",
+    /// "not found" or the like, or a returned OnFailure would be thrown.
+    static func message(needed: Int64, available: Int64) -> String {
+        let neededMb = Int64((Double(needed) / 1_000_000).rounded(.up))
+        let availableMb = available / 1_000_000
+        return "Not enough free storage space: needs about \(neededMb) MB, \(availableMb) MB available."
+    }
+}
+
 /// Lightweight video compressor backed by AVFoundation.
 public struct LightCompressor {
 
@@ -154,6 +206,10 @@ public struct LightCompressor {
             // Opt-in structured debug logging (paths reduced to base
             // names). Off by default.
             public let debugLogging: Bool
+            // Write the moov box before the media (AVAssetWriter's
+            // shouldOptimizeForNetworkUse), so playback can start before the
+            // file has fully downloaded. Off by default.
+            public let faststart: Bool
 
             public init(
                 quality: VideoQuality = .medium,
@@ -176,7 +232,8 @@ public struct LightCompressor {
                 contrast: Double? = nil,
                 saturation: Double? = nil,
                 maxConcurrent: Int? = nil,
-                debugLogging: Bool = false
+                debugLogging: Bool = false,
+                faststart: Bool = false
             ) {
                 self.quality = quality
                 self.isMinBitrateCheckEnabled = isMinBitrateCheckEnabled
@@ -199,6 +256,7 @@ public struct LightCompressor {
                 self.saturation = saturation
                 self.maxConcurrent = maxConcurrent
                 self.debugLogging = debugLogging
+                self.faststart = faststart
             }
         }
 
@@ -258,6 +316,9 @@ public struct LightCompressor {
         do {
             return try MatroskaSource.playableURL(for: URL(fileURLWithPath: path))
         } catch let error as MatroskaError {
+            // No room for the copy: not the file's fault, so it is reported
+            // under the calling method's own error code, with this message.
+            if case .noSpace = error { throw error }
             throw MediaError.unsupported(error.message)
         }
     }
@@ -310,17 +371,24 @@ public struct LightCompressor {
     ///   - positionInMs: the timecode (clamped to the video duration) of the
     ///     frame to capture.
     ///   - quality: JPEG quality from 0 (smallest) to 100 (best).
-    /// - Throws: [MediaError.notFound] or [MediaError.thumbnailFailed].
-    public static func thumbnail(for path: String, positionInMs: Int, quality: Int) throws -> String {
+    ///   - exact: capture the frame at [positionInMs] instead of a nearby
+    ///     keyframe (slower: it decodes from the previous keyframe).
+    /// - Throws: [MediaError.notFound], [MediaError.unreadable] (no video
+    ///   track) or [MediaError.thumbnailFailed].
+    public static func thumbnail(
+        for path: String, positionInMs: Int, quality: Int, exact: Bool = false
+    ) throws -> String {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
         let asset = AVURLAsset(url: try openableURL(path))
+        guard !asset.tracks(withMediaType: .video).isEmpty else {
+            throw MediaError.unreadable
+        }
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+        setTolerance(of: generator, exact: exact)
 
         var seconds = Double(max(0, positionInMs)) / 1000.0
         let durationSeconds = CMTimeGetSeconds(asset.duration)
@@ -344,25 +412,28 @@ public struct LightCompressor {
 
     /// Generates several thumbnails from one source in a single call, returning
     /// their file paths in the same order as [requests]. Each request is a map
-    /// with `"positionInMs"` and `"quality"`.
+    /// with `"positionInMs"`, `"quality"` and `"exact"`.
     ///
-    /// - Throws: [MediaError.notFound] or [MediaError.thumbnailFailed].
+    /// - Throws: [MediaError.notFound], [MediaError.unreadable] (no video
+    ///   track) or [MediaError.thumbnailFailed].
     static func thumbnails(for path: String, requests: [[String: Any]]) throws -> [String] {
         guard FileManager.default.fileExists(atPath: path) else {
             throw MediaError.notFound
         }
         let asset = AVURLAsset(url: try openableURL(path))
+        guard !asset.tracks(withMediaType: .video).isEmpty else {
+            throw MediaError.unreadable
+        }
         let durationSeconds = CMTimeGetSeconds(asset.duration)
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 1, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
 
         var paths: [String] = []
         for request in requests {
             let positionInMs = max(0, (request["positionInMs"] as? Int) ?? 0)
             let quality = min(max((request["quality"] as? Int) ?? 50, 0), 100)
+            setTolerance(of: generator, exact: (request["exact"] as? Bool) ?? false)
             var seconds = Double(positionInMs) / 1000.0
             if durationSeconds.isFinite && durationSeconds > 0 {
                 seconds = min(seconds, max(0, durationSeconds - 0.05))
@@ -422,8 +493,8 @@ public struct LightCompressor {
         let hasAudio = !asset.tracks(withMediaType: .audio).isEmpty
         let audioBitrate = (disableAudio || !hasAudio) ? 0 : 128_000
 
-        let estimatedSize = Int(
-            (Double(targetBitrate + audioBitrate) / 8.0 * durationSeconds * 1.02).rounded())
+        let estimatedSize = Int(FreeSpace.estimatedBytes(
+            bitsPerSecond: Double(targetBitrate + audioBitrate), seconds: durationSeconds))
         let originalSize = (try? FileManager.default
             .attributesOfItem(atPath: path))?[.size] as? Int ?? 0
         let ratio = originalSize > 0
@@ -441,6 +512,15 @@ public struct LightCompressor {
     }
 
     // MARK: - Media helpers
+
+    /// Lets [generator] return a frame up to a second either side of the
+    /// requested time (usually a keyframe, so it is fast) — or, when [exact],
+    /// only the frame at that time.
+    private static func setTolerance(of generator: AVAssetImageGenerator, exact: Bool) {
+        let tolerance = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
+        generator.requestedTimeToleranceBefore = tolerance
+        generator.requestedTimeToleranceAfter = tolerance
+    }
 
     /// Writes [image] as JPEG to [url] using ImageIO (available on iOS & macOS).
     private static func writeJPEG(_ image: CGImage, to url: URL, quality: Double) -> Bool {
@@ -584,6 +664,33 @@ public struct LightCompressor {
                 newBitrate = getBitrate(bitrate: bitrate, quality: configuration.quality)
             }
 
+            // Free space: fail now rather than when the writer runs out of
+            // room near the end. The output is the video at newBitrate plus the
+            // audio: re-encoded (a requested bitrate, else ~128 kbps AAC) or
+            // copied at the source's rate.
+            let sizedAudioTrack = configuration.disableAudio
+                ? nil : videoAsset.tracks(withMediaType: .audio).first
+            let audioBps: Double = sizedAudioTrack.map { track in
+                let reEncoded = configuration.audioBitrate != nil
+                    || configuration.audioSampleRate != nil || !Self.isAAC(track)
+                if reEncoded { return Double(configuration.audioBitrate ?? 128_000) }
+                return track.estimatedDataRate > 0 ? Double(track.estimatedDataRate) : 128_000
+            } ?? 0
+            let outputDirectory = destination.deletingLastPathComponent()
+            let neededBytes = FreeSpace.estimatedBytes(
+                bitsPerSecond: Double(newBitrate) + audioBps, seconds: durationInSeconds)
+            let freeBytes = FreeSpace.availableBytes(at: outputDirectory)
+            if configuration.debugLogging {
+                NSLog("[LightCompressor] space #\(index) needed=\(neededBytes) "
+                    + "available=\(freeBytes.map(String.init) ?? "?")")
+            }
+            if FreeSpace.isClearlyShort(available: freeBytes, needed: neededBytes) {
+                completion(.onFailure(index, CompressionError(
+                    title: FreeSpace.message(needed: neededBytes, available: freeBytes ?? 0))))
+                onDone()
+                return
+            }
+
             let frameRate         = videoTrack.nominalFrameRate
             let totalFrames       = ceil(durationInSeconds * Double(frameRate))
 
@@ -690,8 +797,16 @@ public struct LightCompressor {
                 let adjusted = min(
                     max(Double(newBitrate) * Double(targetBytes) / Double(actualBytes), floor),
                     Double(bitrate))
-                // Skip pass 2 when it can't lower the bitrate (already at floor).
-                guard Int(adjusted) < newBitrate else {
+                // Skip pass 2 when it can't lower the bitrate (already at floor),
+                // or when there is clearly no room for its temp file next to
+                // pass 1 — pass 1 is a valid result, so that isn't a failure.
+                let pass2Bytes = FreeSpace.estimatedBytes(
+                    bitsPerSecond: adjusted + audioBps, seconds: durationInSeconds)
+                guard Int(adjusted) < newBitrate,
+                      !FreeSpace.isClearlyShort(
+                        available: FreeSpace.availableBytes(at: outputDirectory),
+                        needed: pass2Bytes)
+                else {
                     finish(.success(url), passesUsed: 1)
                     return
                 }
@@ -748,6 +863,8 @@ public struct LightCompressor {
                     completion(.onStart)
                     if case MatroskaError.cancelled = error {
                         completion(.onCancelled)
+                    } else if case MatroskaError.noSpace(let message) = error {
+                        completion(.onFailure(index, CompressionError(title: message)))
                     } else if let error = error as? MatroskaError {
                         completion(.onFailure(index, CompressionError(title: error.message, type: .unsupported)))
                     } else {
@@ -860,6 +977,9 @@ public struct LightCompressor {
             onPassComplete(.failure(CompressionError(title: "Failed to create video writer")))
             return
         }
+        // Faststart: every pass sets it, since either pass can become the
+        // output. The writer moves moov in front of the media when it finishes.
+        videoWriter.shouldOptimizeForNetworkUse = configuration.faststart
         videoWriter.add(videoWriterInput)
 
         // Video reader. The output is 8-bit unless HDR is kept, so an HDR

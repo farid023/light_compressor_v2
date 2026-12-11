@@ -24,6 +24,8 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoFormat
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.VideoQuality
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.config.*
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.encodedFrameRate
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.estimatedBytes
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.FrameGrabber
 import com.google.gson.Gson
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -45,6 +47,9 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         const val CHANNEL = "light_compressor"
         const val STREAM  = "compression/stream"
         const val BATCH_STREAM = "compression/batch-stream"
+
+        // The UNSUPPORTED_VIDEO message for a file without a video track.
+        private const val NO_VIDEO_TRACK_MESSAGE = "The video has no readable video track."
     }
 
     private lateinit var channel: MethodChannel
@@ -158,26 +163,27 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         val videoFormat = parseVideoFormat(call)
         val edit = parseEdit(call)
         val debugLogging: Boolean = call.argument("debugLogging") ?: false
+        val faststart: Boolean = call.argument("faststart") ?: false
 
         if (isSharedStorage) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 requestPermissionAndCompress33(
                     path, result, quality, isMinBitrateCheckEnabled,
                     videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer,
-                    storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+                    storageConfiguration, videoName, background, videoFormat, edit, debugLogging, faststart
                 )
             } else {
                 requestPermissionAndCompressLegacy(
                     path, result, quality, isMinBitrateCheckEnabled,
                     videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer,
-                    storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+                    storageConfiguration, videoName, background, videoFormat, edit, debugLogging, faststart
                 )
             }
         } else {
             compressVideo(
                 path, result, quality, isMinBitrateCheckEnabled,
                 videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer,
-                storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+                storageConfiguration, videoName, background, videoFormat, edit, debugLogging, faststart
             )
         }
     }
@@ -203,6 +209,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         videoFormat: VideoFormat,
         edit: EditParams?,
         debugLogging: Boolean,
+        faststart: Boolean,
     ) {
         val sourcePath = path
         // A MethodChannel reply may be submitted only once. A cancelled run can
@@ -245,6 +252,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 contrast = edit?.contrast,
                 saturation = edit?.saturation,
                 debugLogging = debugLogging,
+                faststart = faststart,
             ),
             listener = object : CompressionListener {
                 override fun onStart(index: Int) {}
@@ -411,6 +419,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 saturation = edit?.saturation,
                 maxConcurrent = call.argument("maxConcurrent"),
                 debugLogging = call.argument("debugLogging") ?: false,
+                faststart = call.argument("faststart") ?: false,
             ),
             listener = object : CompressionListener {
                 override fun onStart(index: Int) {}
@@ -482,7 +491,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         disableAudio: Boolean, resizer: VideoResizer?,
         storageConfiguration: StorageConfiguration, videoName: String,
         background: BackgroundParams?, videoFormat: VideoFormat, edit: EditParams?,
-        debugLogging: Boolean
+        debugLogging: Boolean, faststart: Boolean
     ) {
         if (ContextCompat.checkSelfPermission(
                 activity, Manifest.permission.READ_MEDIA_VIDEO
@@ -501,7 +510,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
         compressVideo(
             path, result, quality, isMinBitrateCheckEnabled,
-            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, debugLogging, faststart
         )
     }
 
@@ -513,7 +522,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         disableAudio: Boolean, resizer: VideoResizer?,
         storageConfiguration: StorageConfiguration, videoName: String,
         background: BackgroundParams?, videoFormat: VideoFormat, edit: EditParams?,
-        debugLogging: Boolean
+        debugLogging: Boolean, faststart: Boolean
     ) {
         val permissions = arrayOf(
             Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -524,7 +533,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
         compressVideo(
             path, result, quality, isMinBitrateCheckEnabled,
-            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, debugLogging
+            videoBitrateInMbps, targetSizeBytes, twoPass, videoFps, audioBitrate, audioSampleRate, disableAudio, resizer, storageConfiguration, videoName, background, videoFormat, edit, debugLogging, faststart
         )
     }
 
@@ -645,6 +654,10 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     return@Thread
                 }
                 retriever.setDataSource(file.absolutePath)
+                if (!hasVideoTrack(retriever)) {
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
+                    return@Thread
+                }
                 val frameRate =
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
@@ -696,6 +709,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
         val positionInMs: Int = (call.argument<Int>("positionInMs") ?: 0).coerceAtLeast(0)
         val quality: Int = (call.argument<Int>("quality") ?: 50).coerceIn(0, 100)
+        val exact: Boolean = call.argument<Boolean>("exact") ?: false
 
         Thread {
             val retriever = MediaMetadataRetriever()
@@ -706,7 +720,12 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     return@Thread
                 }
                 retriever.setDataSource(file.absolutePath)
-                val bitmap: Bitmap? = frameAt(retriever, file.absolutePath, positionInMs * 1000L)
+                if (!hasVideoTrack(retriever)) {
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
+                    return@Thread
+                }
+                val bitmap: Bitmap? =
+                    frameAt(retriever, file.absolutePath, positionInMs * 1000L, exact)
                 if (bitmap == null) {
                     postError(result, "THUMBNAIL_FAILED", "Could not extract a frame at ${positionInMs}ms.")
                     return@Thread
@@ -744,12 +763,18 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     return@Thread
                 }
                 retriever.setDataSource(file.absolutePath)
+                if (!hasVideoTrack(retriever)) {
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
+                    return@Thread
+                }
                 val paths = ArrayList<String>(requests.size)
                 for ((i, req) in requests.withIndex()) {
                     val positionInMs =
                         ((req["positionInMs"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
                     val quality = ((req["quality"] as? Number)?.toInt() ?: 50).coerceIn(0, 100)
-                    val bitmap: Bitmap? = frameAt(retriever, file.absolutePath, positionInMs * 1000L)
+                    val exact = req["exact"] as? Boolean ?: false
+                    val bitmap: Bitmap? =
+                        frameAt(retriever, file.absolutePath, positionInMs * 1000L, exact)
                     if (bitmap == null) {
                         postError(result, "THUMBNAIL_FAILED", "Could not extract a frame at ${positionInMs}ms.")
                         return@Thread
@@ -783,6 +808,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         val videoHeight: Int? = call.argument("videoHeight")
         val videoBitrateInMbps: Number? = call.argument("videoBitrateInMbps")
         val disableAudio: Boolean = call.argument("disableAudio") ?: false
+        val videoFormat = parseVideoFormat(call)
         val quality: VideoQuality = when (call.argument<String>("videoQuality")) {
             "very_low"  -> VideoQuality.VERY_LOW
             "low"       -> VideoQuality.LOW
@@ -807,13 +833,13 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 val srcHeight =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toDoubleOrNull()
                 if (srcWidth == null || srcHeight == null || srcWidth <= 0 || srcHeight <= 0) {
-                    postError(result, "UNSUPPORTED_VIDEO", "The video has no readable video track.")
+                    postError(result, "UNSUPPORTED_VIDEO", NO_VIDEO_TRACK_MESSAGE)
                     return@Thread
                 }
                 val rotation =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                val durationSec =
-                    (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+                val durationMs =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 val sourceBitrate =
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
                 val hasAudio =
@@ -822,8 +848,9 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
 
                 // Output resolution — mirror Compressor: resizer/custom/source,
                 // turned upright on 90°/270°, then rounded to what the encoder
-                // takes. The estimate doesn't know the codec, so it rounds for
-                // the default H.264 encoder.
+                // of the requested codec (H.264 when the device has no hardware
+                // HEVC encoder, as when compressing) takes — stepped down when
+                // it can't run that size at the source's frame rate.
                 val rawWidth: Double
                 val rawHeight: Double
                 when {
@@ -837,10 +864,15 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     }
                 }
                 val quarterTurn = rotation == 90 || rotation == 270
+                val mime =
+                    if (videoFormat == VideoFormat.H265 && CompressorUtils.isHevcHardwareEncoderAvailable())
+                        MediaFormat.MIMETYPE_VIDEO_HEVC
+                    else MediaFormat.MIMETYPE_VIDEO_AVC
                 val (outWidth, outHeight) = CompressorUtils.encoderOutputSize(
-                    MediaFormat.MIMETYPE_VIDEO_AVC,
+                    mime,
                     if (quarterTurn) rawHeight else rawWidth,
                     if (quarterTurn) rawWidth else rawHeight,
+                    encodedFrameRate(readVideoFrameRate(file.absolutePath), null),
                 )
 
                 // Target video bitrate — the same value compression would request.
@@ -850,7 +882,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
 
                 val audioBitrate = if (disableAudio || !hasAudio) 0 else 128_000
                 val estimatedSize =
-                    ((targetBitrate + audioBitrate) / 8.0 * durationSec * 1.02).toLong()
+                    estimatedBytes(targetBitrate.toLong() + audioBitrate, durationMs * 1000L)
                 val ratio =
                     if (originalSize > 0)
                         ((1 - estimatedSize.toDouble() / originalSize) * 100).coerceIn(0.0, 100.0)
@@ -872,20 +904,40 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }.start()
     }
 
-    // Reads the video track's duration (microseconds) and bitrate (bps) from
-    // the container, used as a fallback when MediaMetadataRetriever does not
-    // expose them. Returns nulls when unavailable.
     /**
-     * The sync frame at [positionUs], via the retriever — or, when it cannot
-     * decode the track (a Dolby Vision recording on a device without a Dolby
-     * Vision decoder), decoded directly by [FrameGrabber].
+     * The frame at [positionUs], via the retriever — or, when it cannot decode
+     * the track (a Dolby Vision recording on a device without a Dolby Vision
+     * decoder), decoded directly by [FrameGrabber]. The sync frame at or
+     * before it by default; with [exact], the frame nearest to it.
      */
-    private fun frameAt(retriever: MediaMetadataRetriever, path: String, positionUs: Long): Bitmap? =
+    private fun frameAt(
+        retriever: MediaMetadataRetriever,
+        path: String,
+        positionUs: Long,
+        exact: Boolean,
+    ): Bitmap? =
         try {
-            retriever.getFrameAtTime(positionUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            retriever.getFrameAtTime(
+                positionUs,
+                if (exact) MediaMetadataRetriever.OPTION_CLOSEST
+                else MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            )
         } catch (e: Exception) {
             null
-        } ?: FrameGrabber.frameAt(path, positionUs)
+        } ?: FrameGrabber.frameAt(path, positionUs, exact)
+
+    /**
+     * Whether the retriever sees a video track: it reports a video track's
+     * dimensions whenever it has one, so their absence means the file is audio
+     * only or its video codec isn't one the platform reads.
+     */
+    private fun hasVideoTrack(retriever: MediaMetadataRetriever): Boolean {
+        val width =
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+        val height =
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+        return width != null && height != null && width > 0 && height > 0
+    }
 
     /** Whether the video track is HDR (HLG / PQ, or Dolby Vision); null if unreadable. */
     private fun readIsHdr(path: String): Boolean? {
@@ -901,6 +953,23 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
         }
     }
 
+    /** The video track's frame rate as the compressor reads it, or 0 when unknown. */
+    private fun readVideoFrameRate(path: String): Int {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(path)
+            val index = CompressorUtils.findTrack(extractor, isVideo = true)
+            if (index < 0) 0 else CompressorUtils.frameRateOf(extractor.getTrackFormat(index))
+        } catch (e: Exception) {
+            0
+        } finally {
+            try { extractor.release() } catch (ignored: Exception) {}
+        }
+    }
+
+    // Reads the video track's duration (microseconds) and bitrate (bps) from
+    // the container, used as a fallback when MediaMetadataRetriever does not
+    // expose them. Returns nulls when unavailable.
     private fun readTrackDurationAndBitrate(path: String): Pair<Long?, Int?> {
         val extractor = MediaExtractor()
         return try {

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The seed colour for the whole app's [ColorScheme]. Kept navy per the
 /// maintainer's chosen brand colour.

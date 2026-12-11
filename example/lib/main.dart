@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
 import 'package:light_compressor_v2/light_compressor_v2.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'batch_compress_view.dart';
 import 'single_compress_view.dart';

@@ -21,13 +21,20 @@ enum MatroskaError: Error {
     case invalid(String)
     /// The caller cancelled while the tracks were being copied.
     case cancelled
+    /// The copy clearly doesn't fit in the free space (see `FreeSpace`).
+    case noSpace(String)
 
     var message: String {
         switch self {
-        case .unsupported(let message), .invalid(let message): return message
+        case .unsupported(let message), .invalid(let message), .noSpace(let message):
+            return message
         case .cancelled: return "Cancelled."
         }
     }
+}
+
+extension MatroskaError: LocalizedError {
+    var errorDescription: String? { message }
 }
 
 /// Opens Matroska files for AVFoundation: [playableURL] returns the file
@@ -907,6 +914,22 @@ final class MatroskaRemuxer {
                 audioTimes.append(next)
                 next += step
             }
+        }
+
+        // Free space: the copy is the chosen tracks' frames (with any stripped
+        // header put back) plus container overhead. Checked before writing, so
+        // a copy that can't fit fails at once instead of near its end.
+        let videoHeader = index.video.strippedHeader.count
+        var copyBytes = video.reduce(0) { $0 + videoHeader + $1.size }
+        if let audioTrack = index.audio, index.audioFormat != nil, !audioTimes.isEmpty {
+            let audioHeader = audioTrack.strippedHeader.count
+            copyBytes = index.audioFrames.reduce(copyBytes) { $0 + audioHeader + $1.size }
+        }
+        let neededBytes = Int64((Double(copyBytes) * FreeSpace.containerOverhead).rounded())
+        let freeBytes = FreeSpace.availableBytes(at: destination.deletingLastPathComponent())
+        if FreeSpace.isClearlyShort(available: freeBytes, needed: neededBytes) {
+            throw MatroskaError.noSpace(
+                FreeSpace.message(needed: neededBytes, available: freeBytes ?? 0))
         }
 
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
