@@ -623,8 +623,17 @@ class LightCompressor {
   ///
   /// The parameters mirror the ones on [compressVideo] that affect the output
   /// size: [videoQuality], [videoFormat], [keepOriginalResolution], a custom
-  /// [videoWidth]/[videoHeight], a [videoBitrateInMbps] override, and
-  /// [disableAudio].
+  /// [videoWidth]/[videoHeight], a [videoBitrateInMbps] override, a
+  /// [videoFps], and [disableAudio].
+  ///
+  /// [videoFps] has the meaning of `Video.videoFps`: the output frame rate,
+  /// which only ever lowers the source's (a value at or above it changes
+  /// nothing). Must be greater than 0. Pass the same value the compression
+  /// will use: on Android an output size the encoder can't run at the encoded
+  /// frame rate is stepped down, so a lower rate can keep a larger size and
+  /// the estimate's [CompressionEstimate.outputWidth] /
+  /// [CompressionEstimate.outputHeight] follow it. On iOS/macOS it doesn't
+  /// change the estimate.
   ///
   /// Throws a [VideoNotFoundException] if the file does not exist,
   /// an [UnsupportedVideoException] if it cannot be read, or an
@@ -637,6 +646,7 @@ class LightCompressor {
     int? videoWidth,
     int? videoHeight,
     num? videoBitrateInMbps,
+    int? videoFps,
     bool disableAudio = false,
   }) async {
     assert(
@@ -644,6 +654,7 @@ class LightCompressor {
           (videoBitrateInMbps > 0 && videoBitrateInMbps.isFinite),
       'videoBitrateInMbps must be a finite value greater than 0',
     );
+    assert(videoFps == null || videoFps > 0, 'videoFps must be greater than 0');
     try {
       final Map<dynamic, dynamic>? result =
           await _channel.invokeMapMethod<dynamic, dynamic>(
@@ -656,6 +667,7 @@ class LightCompressor {
           'videoWidth': videoWidth,
           'videoHeight': videoHeight,
           'videoBitrateInMbps': videoBitrateInMbps,
+          'videoFps': videoFps,
           'disableAudio': disableAudio,
         },
       );

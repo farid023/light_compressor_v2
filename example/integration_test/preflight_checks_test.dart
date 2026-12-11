@@ -6,7 +6,8 @@
 //     fails near the end — alone and in a batch, one terminal result per slot;
 //   * getCompressionEstimate predicts the output size the compressor really
 //     produces (Android steps a size down when the encoder can't run it at the
-//     output's frame rate, and the estimate must follow).
+//     output's frame rate, and the estimate must follow) — also when a lower
+//     videoFps is passed to both.
 //
 // Requires a real input clip at example/integration_test/assets/sample.mp4 (the
 // committed file is a tiny placeholder — these tests SKIP until it is replaced).
@@ -144,6 +145,46 @@ void main() {
               '${estimate.outputWidth}x${estimate.outputHeight}');
         });
       }
+    }
+
+    // The encoded rate decides whether Android steps the size down, so the
+    // estimate takes the compression's videoFps. Original resolution is the
+    // size an encoder is likeliest to run only at a lower rate.
+    for (final VideoFormat format in VideoFormat.values) {
+      testWidgets(
+          'predicts the encoded size at a lower videoFps (${format.name})', (
+        WidgetTester tester,
+      ) async {
+        if (source == null) return markTestSkipped(kNoClipSkipReason);
+        const int fps = 15;
+
+        final CompressionEstimate estimate =
+            await compressor.getCompressionEstimate(
+          source!,
+          videoQuality: VideoQuality.medium,
+          videoFormat: format,
+          keepOriginalResolution: true,
+          videoFps: fps,
+        );
+        final Result result = await compressor.compressVideo(
+          path: source!,
+          videoQuality: VideoQuality.medium,
+          isMinBitrateCheckEnabled: false,
+          video: Video(
+            videoName: 'lc_it_estimate_size_fps_${format.name}',
+            keepOriginalResolution: true,
+            videoFps: fps,
+          ),
+          android: AndroidConfig(isSharedStorage: false),
+          ios: IOSConfig(saveInGallery: false),
+          videoFormat: format,
+        );
+        expect(result, isA<OnSuccess>(), reason: '$result');
+        final MediaInfo out = await compressor
+            .getMediaInfo((result as OnSuccess).destinationPath);
+        expect('${out.width}x${out.height}',
+            '${estimate.outputWidth}x${estimate.outputHeight}');
+      });
     }
   });
 }

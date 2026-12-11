@@ -493,9 +493,10 @@ try {
   the output's frame rate — a 4K60 source kept at its resolution on an encoder that
   does 4K only at 30 fps, or 240 fps slow motion — the size is stepped down, keeping
   the aspect ratio, until the encoder takes it (to half the size at most; beyond
-  that it is left as it was). `getCompressionEstimate` reports the same size.
-  Lower the rate with `videoFps` to keep more resolution. iOS/macOS have no such
-  per-rate limits to check: VideoToolbox encodes the size it is given.
+  that it is left as it was). `getCompressionEstimate` reports the same size when
+  given the same `videoFps`. Lower the rate with `videoFps` to keep more
+  resolution. iOS/macOS have no such per-rate limits to check: VideoToolbox
+  encodes the size it is given.
 - **Audio re-encode spills to disk, not RAM (Android).** Passing an `AudioConfig`
   makes Android buffer the encoded audio to a temp file and stream it into the muxer
   (needed because `MediaMuxer` wants the audio format before it starts), so memory
@@ -617,6 +618,7 @@ Predicts the output **without transcoding**. The parameters mirror the ones on `
 | `keepOriginalResolution` | `bool` | | `false` | Keep source dimensions instead of downscaling. |
 | `videoWidth` / `videoHeight` | `int?` | | `null` | Custom output size (set both together). |
 | `videoBitrateInMbps` | `num?` | | `null` | Custom bitrate in Mbps, including fractions such as `2.5` (overrides the preset). |
+| `videoFps` | `int?` | | `null` | The output frame rate the compression will use, as `Video.videoFps` (downsample-only, `> 0`). On Android the output size is stepped down when the encoder can't run it at the encoded rate, so pass the same value to get the same dimensions. Doesn't change the estimate on iOS/macOS. |
 | `disableAudio` | `bool` | | `false` | Exclude the audio track from the estimate. |
 
 ### `Video`
