@@ -45,9 +45,10 @@ class OnSuccess implements Result {
   /// `compressVideos(targetSizeMb:)`) was achievable.
   ///
   /// `true` when no target was requested, or when the output landed at or below
-  /// the target. `false` when the target was physically unreachable at the
-  /// output resolution and the compressor fell back to its bitrate floor — the
-  /// output is then larger than requested. Defaults to `true`.
+  /// the target. `false` when reaching it needed a video bitrate below the
+  /// compressor's floor — a flat 2 Mbps whatever the output resolution, or the
+  /// source's bitrate when that is lower — so the floor was used and the
+  /// output is larger than requested. Defaults to `true`.
   final bool targetSizeMet;
 
   /// The number of encode passes actually run (`1` or `2`).

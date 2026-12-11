@@ -190,10 +190,12 @@ Dart `_failureTypeFromWire` / `_exceptionFor`. **Change one, change all four.**
   Dart's `File` cannot stat, so Dart prefers the native `originalSize` /
   `compressedSize` and only falls back to reading the file when they are absent.
 - **Target size is a ceiling with a floor.** `targetSizeMb` makes the natives
-  solve for a bitrate, but never below ~2 Mbps (`MIN_BITRATE`); when that floor
-  forces a larger output, `OnSuccess.targetSizeMet` is `false`. The real size is
-  always in `compressedSize`. Precedence: explicit `videoBitrateInMbps` >
-  `targetSizeMb` > quality preset.
+  solve for a bitrate, but never below a flat 2 Mbps (`MIN_BITRATE`, the same at
+  every output resolution — or the source's bitrate, when that is lower) and
+  never above the source's bitrate; when that floor forces a larger output,
+  `OnSuccess.targetSizeMet` is `false`. The real size is always in
+  `compressedSize`. Precedence: explicit `videoBitrateInMbps` > `targetSizeMb` >
+  quality preset.
 - **Two-pass never enlarges.** `twoPass` runs a corrective second pass only when
   pass 1 *overshoots* the target by >10% (and the target was reachable); an
   undershoot is kept as-is, and a failed/cancelled pass 2 discards its temp and

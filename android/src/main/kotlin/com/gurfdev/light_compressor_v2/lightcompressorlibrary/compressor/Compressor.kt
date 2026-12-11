@@ -320,12 +320,11 @@ object Compressor {
             if (sourceVideoTrack >= 0) frameRateOf(extractor.getTrackFormat(sourceVideoTrack)) else 0
         val outputFps = encodedFrameRate(sourceFps, configuration.videoFps)
 
-        //Handle new width and height values. Computed before the bitrate so the
-        //target-size solver can scale its floor to the OUTPUT resolution. The
-        //encoder gets the frame upright (sides swapped for a quarter-turn
-        //source), so the size is aligned in that orientation and kept in the
-        //stored one until the swap below. A size the encoder can't run at
-        //outputFps is stepped down until it can.
+        //Handle new width and height values. The encoder gets the frame
+        //upright (sides swapped for a quarter-turn source), so the size is
+        //aligned in that orientation and kept in the stored one until the swap
+        //below. A size the encoder can't run at outputFps is stepped down
+        //until it can.
         val resizer = configuration.resizer
         val target = resizer?.resize(width, height) ?: Pair(width, height)
         val quarterTurn = rotation == 90 || rotation == 270
@@ -357,10 +356,10 @@ object Compressor {
                 val videoBudgetBits = totalBudgetBits * 0.97 - audioBits
                 val solvedBps =
                     if (durationSec > 0) videoBudgetBits / durationSec else 0.0
-                // Quality floor: keep at least MIN_BITRATE but never exceed the
-                // source (a sub-floor source can't be compressed further). A
-                // target below this lands at the floor and reports
-                // targetSizeMet = false.
+                // Quality floor: a flat MIN_BITRATE (2 Mbps, whatever the
+                // output resolution), but never above the source (a sub-floor
+                // source can't be compressed further). A target below this
+                // lands at the floor and reports targetSizeMet = false.
                 val floor = minOf(MIN_BITRATE, actualBitrate).toDouble()
                 targetSizeMet = solvedBps >= floor
                 solvedBps.coerceIn(floor, actualBitrate.toDouble()).toInt()

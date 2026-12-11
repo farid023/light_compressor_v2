@@ -280,8 +280,9 @@ final Result result = await compressor.compressVideo(
 );
 
 if (result is OnSuccess && !result.targetSizeMet) {
-  // The target was below the quality floor for this resolution; the output is
-  // larger than requested. (A future release may auto-drop resolution to fit.)
+  // The target needed a video bitrate below the 2 Mbps floor (or the source's
+  // bitrate, if lower); the output is larger than requested. (A future release
+  // may auto-drop resolution to fit.)
 }
 ```
 
