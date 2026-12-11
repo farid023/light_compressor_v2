@@ -91,6 +91,16 @@ const String kNoHdrClipSkipReason =
 /// sample_hdr.mp4 with `tools/make_hdr_pq.swift`.
 const String kHdrPqSampleAssetKey = 'integration_test/assets/sample_hdr_pq.mp4';
 
+/// Pubspec-relative key of a 60 s, 320x240, 30 fps H.264 clip without audio:
+/// small on disk but with 1800 frames, so the `moov` of its Android output
+/// outgrows the space MediaMuxer reserves for it up front and is written after
+/// `mdat`. Regenerate with `tools/make_long_clip.swift`.
+const String kLongSampleAssetKey = 'integration_test/assets/sample_long.mp4';
+
+/// Reason shown when the long clip is missing and a test skips.
+const String kNoLongClipSkipReason =
+    'Add the long clip at example/$kLongSampleAssetKey to run this test.';
+
 /// Anything smaller than this is treated as the committed placeholder.
 const int _minRealClipBytes = 5000;
 
@@ -134,6 +144,10 @@ Future<String?> prepareHdrSampleSource() =>
 /// Same as [prepareSampleSource] for the PQ (HDR10) clip.
 Future<String?> prepareHdrPqSampleSource() =>
     _prepareAsset(kHdrPqSampleAssetKey, 'source_hdr_pq.mp4');
+
+/// Same as [prepareSampleSource] for the long clip.
+Future<String?> prepareLongSampleSource() =>
+    _prepareAsset(kLongSampleAssetKey, 'source_long.mp4');
 
 Future<String?> _prepareAsset(String assetKey, String fileName) async {
   final ByteData data;

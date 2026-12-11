@@ -9,6 +9,9 @@
 //
 // Requires a real input clip at example/integration_test/assets/sample.mp4 (the
 // committed file is a tiny placeholder — these tests SKIP until it is replaced).
+// The short samples' Android output already has moov up front (it fits the
+// reserved box), so the rewrite itself is exercised by sample_long.mp4: 1800
+// frames, too many sample-table entries for that box.
 //
 //   cd example && flutter test integration_test/faststart_test.dart -d <deviceId>
 
@@ -27,10 +30,12 @@ void main() {
   final LightCompressor compressor = LightCompressor();
   String? source;
   String? audioSource;
+  String? longSource;
 
   setUpAll(() async {
     source = await prepareSampleSource();
     audioSource = await prepareAudioSampleSource();
+    longSource = await prepareLongSampleSource();
   });
 
   /// The checks every faststart output must pass.
@@ -76,6 +81,81 @@ void main() {
         debugPrint('faststart on: ${readMp4TopLevelBoxes(ok.destinationPath)}');
         await expectFaststartOutput(ok);
       },
+    );
+
+    testWidgets(
+      'moves moov in front of mdat when the muxer wrote it last',
+      (WidgetTester tester) async {
+        if (longSource == null) return markTestSkipped(kNoLongClipSkipReason);
+
+        final Duration? sourceDuration =
+            (await compressor.getMediaInfo(longSource!)).duration;
+        expect(sourceDuration, isNotNull);
+        final double sourceSeconds = sourceDuration!.inMilliseconds / 1000;
+
+        // Original resolution (320x240, no odd scaled size) and a fixed low
+        // bitrate (the clip's own is ~25 kbps) keep both runs short.
+        Future<OnSuccess> compressLong(String name, bool faststart) async {
+          final Result result = await compressor.compressVideo(
+            path: longSource!,
+            videoQuality: VideoQuality.medium,
+            isMinBitrateCheckEnabled: false,
+            video: Video(
+              videoName: name,
+              keepOriginalResolution: true,
+              videoBitrateInMbps: 0.2,
+              faststart: faststart,
+            ),
+            android: AndroidConfig(isSharedStorage: false),
+            ios: IOSConfig(saveInGallery: false),
+          );
+          expect(result, isA<OnSuccess>());
+          return result as OnSuccess;
+        }
+
+        // Precondition: without the option moov comes after mdat. Apple's
+        // writer always puts it last; on Android it means moov outgrew the
+        // box MediaMuxer reserves after ftyp, so the rewrite below has work
+        // to do.
+        final OnSuccess plain =
+            await compressLong('lc_it_faststart_long_off', false);
+        final List<String> plainBoxes =
+            readMp4TopLevelBoxes(plain.destinationPath);
+        debugPrint('long clip, faststart off: $plainBoxes, '
+            '${readMp4VideoTiming(plain.destinationPath)?.frameTimesUs.length} '
+            'frames');
+        expect(plainBoxes, containsAll(<String>['moov', 'mdat']));
+        expect(
+          plainBoxes.indexOf('moov'),
+          greaterThan(plainBoxes.indexOf('mdat')),
+          reason:
+              'fixture too short: the muxer fit moov up front ($plainBoxes), '
+              'so the faststart rewrite is not exercised',
+        );
+
+        final OnSuccess ok =
+            await compressLong('lc_it_faststart_long_on', true);
+        debugPrint('long clip, faststart on: '
+            '${readMp4TopLevelBoxes(ok.destinationPath)}');
+        await expectFaststartOutput(ok);
+
+        // The whole clip is still there: the reported duration and the one
+        // read back from the moved moov match the source's.
+        expect(ok.duration, closeTo(sourceSeconds, 0.5));
+        final Duration? outDuration =
+            (await compressor.getMediaInfo(ok.destinationPath)).duration;
+        expect(outDuration, isNotNull);
+        expect(outDuration!.inMilliseconds / 1000, closeTo(sourceSeconds, 0.5));
+
+        // A frame near the end decodes too: the chunk offsets were shifted
+        // all the way through, not only for the first chunks.
+        final String lateFrame = await compressor.getVideoThumbnail(
+          ok.destinationPath,
+          positionInMs: ((sourceSeconds - 2) * 1000).round(),
+        );
+        expect(File(lateFrame).lengthSync(), greaterThan(0));
+      },
+      timeout: const Timeout(Duration(seconds: 240)),
     );
 
     testWidgets(

@@ -586,7 +586,12 @@ The demo app is also the only place the native pipeline runs end-to-end.
     — `faststart`: `moov` precedes `mdat` in the output (top-level boxes read by
     `readMp4TopLevelBoxes` / `expectFaststart`), `compressedSize` matches the
     final file and the video still decodes — single, with audio, after a
-    two-pass run, and for every video of a batch.
+    two-pass run, and for every video of a batch. The short clips' Android
+    output already has `moov` up front (it fits the box `MediaMuxer` reserves
+    after `ftyp`), so `sample_long.mp4` covers the real rewrite: without the
+    option its output must have `moov` after `mdat` (asserted, so a too-short
+    fixture fails instead of passing vacuously); with it, the output is
+    faststart, keeps the source's duration and decodes near its end.
   - [`integration_test/edit_test.dart`](example/integration_test/edit_test.dart)
     — the native editing: trim yields an output of ~the requested length (and
     shorter than the source), a 90° rotate swaps the displayed dims vs an
@@ -645,7 +650,10 @@ The demo app is also the only place the native pipeline runs end-to-end.
     carry what it lacks — `sample_audio.mp4` (AAC), `sample_audio_only.mp4`
     (one second of that AAC with no video track), `sample_pcm.mov` (PCM audio),
     `sample_hdr.mp4` (HLG + Dolby Vision 8.4), `sample_hdr_pq.mp4` (PQ /
-    HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC) and
+    HDR10), `sample_surround.mov` (5.1 PCM), `sample_surround.mp4` (5.1 AAC),
+    `sample_long.mp4` (60 s of drawn 320×240 H.264, ~180 KB, 1800 frames —
+    enough that `MediaMuxer` writes its `moov` last; `tools/make_long_clip.swift`
+    explains the numbers) and
     the Matroska clips `sample_h264.mkv`, `sample_hevc_hdr.mkv`,
     `sample_hevc_pq.mkv` and `sample_unsupported.mkv` (each with different
     Matroska features; `tools/make_mkv.swift` lists the commands). All but
