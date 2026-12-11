@@ -529,6 +529,11 @@ object Compressor {
                         // Pass 2 failed — discard it, keep the valid pass 1.
                         try { File(tempDest).delete() } catch (ignored: Exception) {}
                     }
+                } catch (e: Exception) {
+                    // Pass 2 couldn't even start (e.g. the source can't be
+                    // reopened) — the same as a failed pass 2: keep pass 1.
+                    printException(e)
+                    try { File(tempDest).delete() } catch (ignored: Exception) {}
                 } finally {
                     // A no-op when start() already released it.
                     releasePass2Extractor()
